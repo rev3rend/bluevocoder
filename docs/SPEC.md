@@ -115,8 +115,9 @@ Nothing in v0.1.
   (~700..1100 samples, 16..25 ms, beyond the Mac's own two vectors). Then: renamed "Blue Vocoder FM-1".
 - **Then:** the vocoder: the author's DSP algorithm, the carrier polysynth, controls, presets: specified with the
   author against what v0.1 measured. Already asked for (2026-11-27):
-  - **Output routing:** a choice between the speaker / headphone jack, the USB audio stream to the host, or both
-    (the control and whether it is stored: to decide then).
+  - **Output routing:** internal (the speaker, or the headphone jack when headphones are in: the FM-1 mutes its
+    speaker in hardware then, confirmed on the unit), USB (the stream to the host), or both. The control and
+    whether it is stored: to decide then.
   - Keep the USB product name "Blue Vocoder FM-1" (the installers need its "FM-1").
 
 ## Before the first install
