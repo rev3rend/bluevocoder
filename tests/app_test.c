@@ -732,8 +732,8 @@ static void output(void)
 /* ------------------------------------------------------------ the panel --- */
 static void panel_pages(void)
 {
-    static const char *const SHOT[NPAGES] = {"p0_vocoder", "p1_osc1", "p2_osc2", "p3_filter", "p4_env", "p5_lfo",
-                                             "p6_arp", "p7_reverb", "p8_mix", "p9_global"};
+    static const char *const SHOT[NPAGES] = {"p00_vocoder", "p01_osc1", "p02_osc2", "p03_filter", "p04_env", "p05_lfo",
+                                             "p06_lfo2", "p07_arp", "p08_reverb", "p09_mix", "p10_global", "p11_midi"};
     char name[64];
     uint32_t p, k;
     power_cycle();
@@ -752,7 +752,7 @@ static void panel_pages(void)
         snprintf(name, sizeof name, "build/shots/%s.png", SHOT[p]);
         host_png(name);
     }
-    check("SELECT: through every page", p == NPAGES && ui.page == PG_GLO);
+    check("SELECT: through every page", p == NPAGES && ui.page == PG_MIDI);
     host_turn(EN_SELECT, 1);
     host_frame();
     check("SELECT wraps to VOCODER", ui.page == PG_VOC);
@@ -760,6 +760,10 @@ static void panel_pages(void)
     check("ENV: the ENV page", ui.page == PG_ENV);
     tap(B_LFO);
     check("LFO: the LFO page", ui.page == PG_LFO);
+    tap(B_LFO);
+    check("LFO again: LFO 2 (SYNC)", ui.page == PG_LFO2);
+    tap(B_LFO);
+    check("LFO a third time: LFO", ui.page == PG_LFO);
     tap(B_FX);
     check("FX: the REVERB page", ui.page == PG_REV);
     tap(B_GLO);
@@ -767,7 +771,9 @@ static void panel_pages(void)
     tap(B_GLO);
     check("GLO again: the GLOBAL page", ui.page == PG_GLO);
     tap(B_GLO);
-    check("GLO a third time: MIX again", ui.page == PG_MIX);
+    check("GLO a third time: MIDI", ui.page == PG_MIDI);
+    tap(B_GLO);
+    check("GLO a fourth time: MIX again", ui.page == PG_MIX);
     tap(B_GLO);
     memset(host_fb, 0, sizeof host_fb);
     app_redraw = 1;
@@ -909,6 +915,181 @@ static void panel_pages(void)
     check("HOME held at power-on: USB MIDI only", rx_midi_only && rx_state() == ST_OFF);
 }
 
+/* ------------------------------------------------------------ MIDI --- */
+static int out_find(uint32_t status, uint32_t d1, uint32_t *d2)   /* a message MIDI out sent (drains the queue) */
+{
+    uint32_t pkt;
+    int found = 0;
+    while (host_midi_out(&pkt))
+        if (!found && ((pkt >> 8) & 0xFFu) == status && (d1 == 0x100u || ((pkt >> 16) & 0x7Fu) == d1)) {
+            found = 1;
+            if (d2)
+                *d2 = (pkt >> 24) & 0x7Fu;
+        }
+    return found;
+}
+
+static uint32_t count_out(uint32_t status)       /* messages of a status MIDI out sent (drains the queue) */
+{
+    uint32_t pkt, n = 0;
+    while (host_midi_out(&pkt))
+        n += ((pkt >> 8) & 0xFFu) == status;
+    return n;
+}
+
+static void midi(void)
+{
+    uint32_t v = 0, i;
+    power_cycle();
+    plain_synth();
+    drain_midi_out();
+    /* CCs in: 0..127 onto the range, on the channel (OMNI: any) */
+    host_midi(0xB4, 74, 0);
+    host_render(buf, CTL);
+    check("CC 74 (FILTER) 0 on channel 5, OMNI: LP at its bottom", prm[P_CUT] == 0u);
+    host_midi(0xB0, 74, 127);
+    host_midi(0xB0, 71, 64);
+    host_render(buf, CTL);
+    check("CC 74 127: FILTER 1.00 (HP top); CC 71 64: RES 0.50", prm[P_CUT] == 100u && prm[P_RES] == 50u);
+    host_midi(0xB0, CC_FREEZE, 127);
+    host_midi(0xB0, CC_ARP, 127);
+    host_midi(0xB0, CC_HOLD, 100);
+    host_render(buf, CTL);
+    check("CC 80 / 107 / 108 >= 64: FREEZE, ARP, HOLD on", vc.freeze && arp.on && arp.hold);
+    host_midi(0xB0, CC_FREEZE, 0);
+    host_midi(0xB0, CC_ARP, 0);
+    host_midi(0xB0, CC_HOLD, 63);
+    host_render(buf, CTL);
+    check("  < 64: off", !vc.freeze && !arp.on && !arp.hold);
+    check("  a CC received is not sent back", !out_find(0xB0, 0x100u, 0));
+    prm[P_CUT] = 50;
+    /* the channel */
+    prm[P_MCHAN] = 3;
+    host_midi(0xB0, 71, 0);                      /* channel 1: ignored */
+    host_midi(0x90, 60, 100);
+    host_render(buf, CTL);
+    check("MIDI channel 3: a CC and a note on channel 1 ignored", prm[P_RES] == 50u && syn.sounding == 0);
+    host_midi(0xB2, 71, 0);
+    host_midi(0x92, 60, 100);
+    host_render(buf, CTL);
+    check("  on channel 3: taken", prm[P_RES] == 0u && syn.sounding == 1u);
+    host_midi(0x82, 60, 0);
+    render_car(FS / CTL * CTL);
+    drain_midi_out();
+    set_page(PG_VOC);
+    host_turn(EN_K1, 10);                        /* a knob: its CC out on channel 3 */
+    host_frame();
+    host_render(buf, CTL);
+    check("a knob turned: its CC out on the channel (CC 71, RES 0.10 = 13)", out_find(0xB2, 71, &v) && v == 13u);
+    fm1_in.notes = 1u;
+    host_render(buf, CTL);
+    check("a key: note-on 53 velocity 100 on channel 3", out_find(0x92, 53, &v) && v == 100u);
+    fm1_in.notes = 0;
+    host_render(buf, CTL);
+    prm[P_MIDIOUT] = 0;
+    host_turn(EN_K1, 10);
+    host_frame();
+    fm1_in.notes = 1u;
+    host_render(buf, CTL);
+    fm1_in.notes = 0;
+    host_render(buf, CTL);
+    check("MIDI OUT off: no CC, no note", count_out(0xB2) == 0u && count_out(0x92) == 0u);
+    prm[P_MIDIOUT] = 1;
+    prm[P_MCHAN] = 0;
+    render_car(FS / CTL * CTL);
+
+    /* velocity: the level x vel / 100 */
+    {
+        float loud, soft;
+        host_midi(0x90, 60, 127);
+        render_car(8192);
+        loud = fpeak(carb + 4096, 4096);
+        host_midi(0x80, 60, 0);
+        render_car(FS / CTL * CTL);
+        host_midi(0x90, 60, 40);
+        render_car(8192);
+        soft = fpeak(carb + 4096, 4096);
+        host_midi(0x80, 60, 0);
+        render_car(FS / CTL * CTL);
+        printf("  (velocity 127: %.3f, 40: %.3f)\n", loud, soft);
+        check("velocity: 127 against 40, the level x 3.2 (+-10 %)", fabs(loud / soft - 127.0 / 40.0) < 0.32);
+    }
+
+    /* the transport: PLAY, MIDI Start, clock (24 a quarter: 48 a second at 120 BPM), Stop */
+    drain_midi_out();
+    prm[P_TEMPO] = 120;
+    tap(B_PLAY);
+    host_render(buf, FS / CTL * CTL);
+    {
+        uint32_t pkt, starts = 0, ticks = 0;
+        while (host_midi_out(&pkt)) {
+            starts += ((pkt >> 8) & 0xFFu) == 0xFAu;
+            ticks += ((pkt >> 8) & 0xFFu) == 0xF8u;
+        }
+        printf("  (transport: %u start, %u ticks in 1 s)\n", starts, ticks);
+        check("PLAY: MIDI Start, then 48 clocks a second at 120 BPM (+-1)", starts == 1u && ticks >= 47u && ticks <= 49u);
+    }
+    host_frame();
+    check("  PLAY's LED lit while it runs", host_led[panel.btn[B_PLAY]] == 1 && arp.run_pub);
+    tap(B_PLAY);
+    host_render(buf, CTL);
+    check("PLAY again: MIDI Stop", out_find(0xFC, 0x100u, 0) && !arp.run);
+    prm[P_CLKOUT] = 0;
+    tap(B_PLAY);
+    host_render(buf, FS / 4u / CTL * CTL);
+    check("CLOCK OUT off: the transport runs, nothing sent", arp.run && count_out(0xF8) == 0u && count_out(0xFA) == 0u);
+    tap(B_PLAY);
+    host_render(buf, CTL);
+    prm[P_CLKOUT] = 1;
+    drain_midi_out();
+
+    /* the clock's source */
+    prm[P_CLKSRC] = 0;                           /* INTERNAL */
+    for (i = 0; i < 4u; i++) {
+        host_midi(0xF8, 0, 0);
+        host_render(buf, 512);
+    }
+    check("CLOCK INTERNAL: an incoming clock ignored", !arp.ext);
+    prm[P_CLKSRC] = 2;                           /* AUTO */
+    for (i = 0; i < 4u; i++) {
+        host_midi(0xF8, 0, 0);
+        host_render(buf, 512);
+    }
+    check("CLOCK AUTO: an incoming clock followed", arp.ext);
+    host_render(buf, FS / CTL * CTL);
+    check("  and let go 0.5 s after it stops", !arp.ext);
+
+    /* the LFO's sync: 1/4 at 120 BPM = 2 cycles a second; a start restarts it */
+    prm[P_LSYNC] = 5;
+    {
+        float prev = syn.lfo_ph;
+        uint32_t wraps = 0, b2;
+        fm1_in.notes = 1u;                       /* (the synth runs: its settings advance the LFO) */
+        for (b2 = 0; b2 < FS / CTL; b2++) {
+            host_render(buf, CTL);
+            wraps += syn.lfo_ph < prev;
+            prev = syn.lfo_ph;
+        }
+        check("LFO SYNC 1/4 at 120 BPM: 2 cycles a second", wraps == 2u);
+        prm[P_TEMPO] = 60;
+        for (wraps = 0, b2 = 0; b2 < 2u * FS / CTL; b2++) {
+            host_render(buf, CTL);
+            wraps += syn.lfo_ph < prev;
+            prev = syn.lfo_ph;
+        }
+        check("  at 60 BPM: 1 a second", wraps == 2u);
+        host_render(buf, 4096);
+        tap(B_PLAY);
+        host_render(buf, CTL);
+        check("  PLAY (a start): the cycle from its top", syn.lfo_ph < 0.01f);
+        tap(B_PLAY);
+        fm1_in.notes = 0;
+    }
+    prm_defaults();
+    render_car(FS / CTL * CTL);
+    drain_midi_out();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -918,6 +1099,7 @@ int main(void)
     synth();
     seq();
     output();
+    midi();
     panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

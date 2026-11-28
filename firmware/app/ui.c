@@ -5,7 +5,8 @@
  *   VOCODER  the stream from the host, the voice's meter, the 16 bands' envelopes (held while frozen), RES / GAIN /
  *            NOISE / SPREAD
  *   the rest the four knobs' parameters (params.c PAGE_KNOB): name, value, a bar
- * SELECT turns the pages, HOME back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX then GLOBAL, ARP held to ARP
+ * SELECT turns the pages, HOME back to VOCODER; ENV, FX (REVERB) jump to theirs, LFO to LFO / LFO 2, GLO to MIX /
+ * GLOBAL / MIDI, ARP held to ARP; PLAY the transport
  * (and with ARP held, PRESETS sets the tempo). ARP tap: the arp on / off; SEQ: hold; REC: the freeze; OCT- / OCT+;
  * EDIT: the counters; SAVE: every setting stored (data.c); HOME held in the first seconds after power-on: USB MIDI
  * only. MASTER: the internal output's level.
@@ -118,6 +119,12 @@ static void prm_text(char *b, uint32_t id)
     case F_PCT: cat(unum(b, v), " %"); break;
     case F_BPM: cat(unum(b, v), " BPM"); break;
     case F_OCTN: snum(b, (int32_t)v - 3); break;
+    case F_MCH:                                  /* MIDI channel: OMNI, 1..16 */
+        if (v)
+            unum(b, v);
+        else
+            str_cpy(b, "OMNI", 24);
+        break;
     case F_HZ: {                                 /* the LFO's rate, milli-Hz */
         uint32_t m = lrate_mhz(v);
         p = m < 10000u ? fix(b, m / 10u, 100u) : fix(b, m / 100u, 10u);
@@ -215,11 +222,11 @@ static void draw_top(uint32_t a)
     cv_blit(0, 0);
 }
 
+#define HINT_NAV "SELECT: PAGES \xB7 HOME: VOCODER"
 static const char *const HINT[NPAGES] = {
-    "KNOBS 1-4 \xB7 REC FREEZE \xB7 SEQ HOLD", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
-    "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
-    "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", "SELECT: PAGES \xB7 HOME: VOCODER", "GLO AGAIN: GLOBAL",
-    "SAVE: STORE EVERY SETTING"};
+    "KNOBS 1-4 \xB7 REC FREEZE \xB7 SEQ HOLD", HINT_NAV, HINT_NAV, HINT_NAV, HINT_NAV, "LFO AGAIN: LFO 2 (SYNC)",
+    "LFO AGAIN: LFO \xB7 PLAY: TRANSPORT", "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", HINT_NAV, "GLO AGAIN: GLOBAL",
+    "GLO AGAIN: MIDI \xB7 SAVE: STORE ALL", "PLAY: START / STOP \xB7 GLO AGAIN: MIX"};
 
 static uint32_t sig_foot(uint32_t a)
 {
@@ -491,6 +498,8 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
         return;
     prm[id] = (uint8_t)v;
     ui.saved = 0;
+    if (PRM_CC[id])                              /* out as its CC (MIDI OUT on: seq_out; MIDItoSpeech speaks it) */
+        ccq_push(PRM_CC[id], prm_to_cc(id));
     int named = ui.page != PG_VOC && ui.page != PG_GLO && id != P_CUT;   /* "OSC 2 COARSE +7 ST"; "RES 0.25";
                                                                           * "FILTER LP 592 HZ" (not FILTER FILTER) */
     p = named ? cat(cat(b, PAGE_NAME[ui.page]), " ") : b;
@@ -523,6 +532,7 @@ static void ui_knobs(void)
         char b[24];
         int32_t v = (int32_t)prm[P_TEMPO] + s;
         prm[P_TEMPO] = (uint8_t)(v < 40 ? 40 : v > 240 ? 240 : v);
+        ccq_push(PRM_CC[P_TEMPO], prm_to_cc(P_TEMPO));
         ui.arp_long = 1;                         /* (this hold was for the tempo: no toggle on release) */
         cat(unum(cat(b, "TEMPO "), prm[P_TEMPO]), " BPM");
         msg(b, 0);
@@ -537,10 +547,12 @@ static void ui_buttons(void)
     ui.last_buttons = now;
     if (pressed & panel_mask(B_REC)) {
         vc.freeze = !vc.freeze;
+        ccq_push(CC_FREEZE, vc.freeze ? 127u : 0u);
         msg(vc.freeze ? "FREEZE ON: THE SHAPE HELD" : "FREEZE OFF", 0);
     }
     if (pressed & panel_mask(B_SEQ)) {
         arp.hold = !arp.hold;
+        ccq_push(CC_HOLD, arp.hold ? 127u : 0u);
         msg(arp.hold ? "HOLD ON" : "HOLD OFF", 0);
     }
     if (pressed & panel_mask(B_ARP)) {           /* a tap toggles the arp; held 0.5 s: its page */
@@ -555,18 +567,24 @@ static void ui_buttons(void)
     if (ui.arp_down && !panel_held(B_ARP)) {
         if (!ui.arp_long) {
             arp.on = !arp.on;
+            ccq_push(CC_ARP, arp.on ? 127u : 0u);
             msg(arp.on ? "ARP ON" : "ARP OFF", 0);
         }
         ui.arp_down = 0;
     }
     if (pressed & panel_mask(B_ENV))
         set_page(PG_ENV);
-    if (pressed & panel_mask(B_LFO))
-        set_page(PG_LFO);
+    if (pressed & panel_mask(B_LFO))             /* LFO, LFO 2 on a second press */
+        set_page(ui.page == PG_LFO ? PG_LFO2 : PG_LFO);
+    if (pressed & panel_mask(B_PLAY)) {          /* the transport (seq.c seq_clock) */
+        arp.play_req = 1;
+        msg(arp.ext_pub ? (arp.halt_pub ? "CLOCK EXT: CONTINUE" : "CLOCK EXT: STOP") :
+            arp.run_pub ? "STOP" : (prm[P_CLKOUT] ? "PLAY: MIDI CLOCK OUT" : "PLAY"), 0);
+    }
     if (pressed & panel_mask(B_FX))
         set_page(PG_REV);
-    if (pressed & panel_mask(B_GLO))             /* MIX first, GLOBAL on a second press */
-        set_page(ui.page == PG_MIX ? PG_GLO : PG_MIX);
+    if (pressed & panel_mask(B_GLO))             /* MIX, then GLOBAL, then MIDI */
+        set_page(ui.page == PG_MIX ? PG_GLO : ui.page == PG_GLO ? PG_MIDI : PG_MIX);
     if (pressed & panel_mask(B_OCTDN) && prm[P_OCT] > 0u) {
         prm[P_OCT]--;
         snum(cat(b, "OCTAVE "), (int32_t)prm[P_OCT] - 3);
@@ -618,12 +636,14 @@ static void ui_meters(void)
         ui.band_h[k] = (uint8_t)(vc.pub_env[k] * BAND_MAX_H / 255u & ~3u);
 }
 
-static void ui_leds(void)                        /* held buttons; REC frozen, SEQ hold, ARP on; the keys that sound */
+static void ui_leds(void)                        /* held buttons; REC frozen, SEQ hold, ARP on, PLAY running (blinking:
+                                                  * following MIDI clock); the keys that sound */
 {
-    uint32_t b, k;
+    uint32_t b, k, blink = (fm1_ms / 250u) & 1u;
     for (b = 0; b < NB; b++)
         fm1_led_key(panel.btn[b], panel_held(b) || (b == B_REC && vc.freeze) || (b == B_SEQ && arp.hold) ||
-                                      (b == B_ARP && arp.on));
+                                      (b == B_ARP && arp.on) ||
+                                      (b == B_PLAY && (arp.run_pub || (arp.ext_pub && !arp.halt_pub && blink))));
     for (k = 0; k < 27u; k++)
         fm1_led_key(14u + k, (int)((syn.lit >> k) & 1u));
 }

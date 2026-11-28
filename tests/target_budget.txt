@@ -1,10 +1,10 @@
 # Target cost budget (tests/target_budget.py): instructions in the loops of each
 # function in build/firmware.dis, x4 per nesting level, divides x9. The check allows +10 %.
 # Rewritten by BUDGET_UPDATE=1.
-fm1_alnk0_irq 479
+fm1_alnk0_irq 605
 fm1_timer5_irq 29213
 aud_fade_half 17
 vc_process 495
 snd_vocode 74
-syn_block 1076
+syn_block 1083
 fx_block 313

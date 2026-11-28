@@ -22,6 +22,7 @@
  * once a block. */
 #define NV 6u                    /* (8 overran the render with the vocoder: above 80 % CPU, 2026-11-28) */
 #define NOTE_KEY0 53u            /* note key 0 is F3 (hal/fm1_input.h fm1_in.notes) */
+#define KEY_VEL 100u             /* the keys have no velocity: they play (and send) this; a voice's level x vel / 100 */
 #define VLEVEL 0.25f             /* a voice's level into the vocoder (the v0.2 saw's: -12 dB) */
 #define SY_FS 44100.0f
 #define LEAK 0.9999f             /* the saw side's integrator: a 0.23 s leak (its DC), far below the lowest note */
@@ -38,6 +39,7 @@ typedef struct {
     float c1, c2;                /* their integrators (the saw side) */
     float env;                   /* the envelope, 0 .. 1 */
     uint8_t fresh;               /* started from silence: the integrators to their cycle's start (voice_render) */
+    uint8_t vel;                 /* its note's velocity (the keys: 100), the level x vel / 100 */
     float ic1, ic2;              /* the filter's states */
     uint32_t age;
     uint8_t note, stage;
@@ -49,6 +51,7 @@ static struct {
     uint32_t keys;               /* the keys as the last block saw them */
     uint8_t key_note[27];        /* the note each held key sounds (the octave at its press: its off matches) */
     uint32_t keyset[4], midiset[4];   /* the notes held: by the keys, by MIDI in */
+    uint8_t vel[128];            /* each note's velocity, as its note-on set it (the keys: KEY_VEL) */
     float lfo_ph, lfo_sh;        /* the LFO: its phase (0 .. 1), the random value it holds */
     uint32_t rng;
     volatile uint8_t stop_req;   /* app_audio_stop: every voice silent and forgotten */
@@ -120,6 +123,7 @@ static __attribute__((noinline)) void voice_on(uint32_t note)
     for (i = 0; i < NV; i++)                     /* sounding already (a retrigger): its attack again */
         if (syn.v[i].stage != VS_IDLE && syn.v[i].note == note) {
             syn.v[i].stage = VS_ATK;
+            syn.v[i].vel = syn.vel[note] ? syn.vel[note] : KEY_VEL;
             syn.v[i].age = ++syn.age;
             return;
         }
@@ -139,6 +143,7 @@ static __attribute__((noinline)) void voice_on(uint32_t note)
         syn.v[best].fresh = 1;
     }
     syn.v[best].note = (uint8_t)note;
+    syn.v[best].vel = syn.vel[note] ? syn.vel[note] : KEY_VEL;
     syn.v[best].stage = VS_ATK;
     syn.v[best].age = ++syn.age;
 }
@@ -151,22 +156,57 @@ static __attribute__((noinline)) void voice_off(uint32_t note)
             syn.v[i].stage = VS_REL;
 }
 
-static __attribute__((noinline)) void syn_midi(uint32_t pkt)   /* one message (any channel) */
+/* a CC on the channel: a parameter (PRM_CC, 0..127 onto its range), a switch (>= 64 on), all notes / sound off */
+static __attribute__((noinline)) void syn_cc(uint32_t d1, uint32_t d2)
 {
-    uint32_t st = (pkt >> 8) & 0xF0u, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, w;
+    uint32_t id, w;
+    if (d1 == 123u || d1 == 120u) {
+        for (w = 0; w < 4u; w++)
+            syn.midiset[w] = syn.keyset[w] = arp.latched[w] = 0;
+        return;
+    }
+    if (d1 == CC_FREEZE) {
+        vc.freeze = d2 >= 64u;
+        return;
+    }
+    if (d1 == CC_ARP) {
+        arp.on = d2 >= 64u;
+        return;
+    }
+    if (d1 == CC_HOLD) {
+        arp.hold = d2 >= 64u;
+        return;
+    }
+    for (id = 0; id < NPRM; id++)
+        if (PRM_CC[id] == d1) {
+            prm[id] = (uint8_t)prm_from_cc(id, d2);
+            return;
+        }
+}
+
+/* one message: real-time (any channel: clock, start, continue, stop); a channel message on the MIDI page's channel
+ * (OMNI: any): notes with their velocity, CCs */
+static __attribute__((noinline)) void syn_midi(uint32_t pkt)
+{
+    uint32_t st = (pkt >> 8) & 0xF0u, ch = (pkt >> 8) & 0x0Fu, d1 = (pkt >> 16) & 0x7Fu, d2 = (pkt >> 24) & 0x7Fu, w;
     if (pkt == MIDI_LOST) {
         for (w = 0; w < 4u; w++)
             syn.midiset[w] = 0;
-    } else if ((pkt & 0xFu) == 0xFu && ((pkt >> 8) & 0xFFu) >= 0xF8u)
-        seq_rt((pkt >> 8) & 0xFFu);              /* clock, start, continue, stop */
-    else if (st == 0x90u && d2)
-        seq_bit(syn.midiset, d1);
-    else if (st == 0x80u || st == 0x90u)
-        syn.midiset[d1 >> 5] &= ~(1u << (d1 & 31u));
-    else if (st == 0xB0u && (d1 == 123u || d1 == 120u)) {   /* all notes off, all sound off */
-        for (w = 0; w < 4u; w++)
-            syn.midiset[w] = syn.keyset[w] = arp.latched[w] = 0;
+        return;
     }
+    if ((pkt & 0xFu) == 0xFu && ((pkt >> 8) & 0xFFu) >= 0xF8u) {
+        seq_rt((pkt >> 8) & 0xFFu);
+        return;
+    }
+    if (prm[P_MCHAN] && ch != prm[P_MCHAN] - 1u)
+        return;
+    if (st == 0x90u && d2) {
+        syn.vel[d1] = (uint8_t)d2;
+        seq_bit(syn.midiset, d1);
+    } else if (st == 0x80u || st == 0x90u)
+        syn.midiset[d1 >> 5] &= ~(1u << (d1 & 31u));
+    else if (st == 0xB0u)
+        syn_cc(d1, d2);
 }
 
 static __attribute__((noinline)) void syn_keys(uint32_t keys)  /* the keys' edges -> keyset (the octave at the press) */
@@ -187,6 +227,7 @@ static __attribute__((noinline)) void syn_keys(uint32_t keys)  /* the keys' edge
         note = (int32_t)(NOTE_KEY0 + k) + 12 * ((int32_t)prm[P_OCT] - 3);
         note = note < 0 ? 0 : note > 127 ? 127 : note;
         syn.key_note[k] = (uint8_t)note;
+        syn.vel[note] = KEY_VEL;
         seq_bit(syn.keyset, (uint32_t)note);
     }
 }
@@ -333,7 +374,7 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
     a1 = 1.0f / (1.0f + g * (g + 1.41421356f));
     a2 = g * a1;
     a3 = g * a2;
-    gain0 = VLEVEL * (1.0f - s->vca + s->vca * 0.5f * (s->lfo + 1.0f));
+    gain0 = VLEVEL * (1.0f - s->vca + s->vca * 0.5f * (s->lfo + 1.0f)) * 0.01f * (float)v->vel;   /* (vel 100 = 1) */
     for (i = 0; i < n; i++) {
         float o1 = osc_tick(&v->ph1, &v->c1, inc1, w1, s->wv1, n1, dt1, r1);
         float o2 = osc_tick(&v->ph2, &v->c2, inc2, w2, s->wv2, n2, dt2, r2);
@@ -359,9 +400,19 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
 /* the block's settings from prm[]; the LFO one block on */
 static FM1_FPU void syn_settings(syn_set_t *s, uint32_t n)
 {
-    uint32_t shape = prm[P_LSHAPE];
-    float rate = 0.05f * sy_exp2(8.644f * 0.01f * (float)prm[P_LRATE]);   /* 0.05 .. 20 Hz */
-    syn.lfo_ph += rate * (float)n * (1.0f / SY_FS);
+    uint32_t shape = prm[P_LSHAPE], sync = prm[P_LSYNC];
+    if (arp.lfo_restart) {                       /* a start (PLAY, MIDI Start): a synced LFO from its cycle's top */
+        arp.lfo_restart = 0;
+        if (sync)
+            syn.lfo_ph = 0.0f;
+    }
+    if (sync && sync < 13u) {                    /* SYNC: a cycle of LSYNC_Q12 / 12 quarters of the tempo now */
+        float tick = (float)seq_tick_q8() * (1.0f / 256.0f);   /* samples a MIDI clock tick (24 a quarter) */
+        syn.lfo_ph += (float)n / ((float)LSYNC_Q12[sync] * 2.0f * tick);   /* (q12 / 12 x 24 ticks) */
+    } else {
+        float rate = 0.05f * sy_exp2(8.644f * 0.01f * (float)prm[P_LRATE]);   /* 0.05 .. 20 Hz */
+        syn.lfo_ph += rate * (float)n * (1.0f / SY_FS);
+    }
     if (syn.lfo_ph >= 1.0f) {                    /* a new cycle: the random shape's next value */
         syn.lfo_ph -= 1.0f;
         syn.rng = syn.rng * 1664525u + 1013904223u;

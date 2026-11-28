@@ -120,6 +120,7 @@ static void snd_block(int32_t *out, uint32_t n)
     } else
         rx_block(snd.in, n, 0);
     snd.blocks++;
+    seq_clock(n);                                /* the transport, MIDI clock out (whatever the carrier) */
     if (prm[P_INPUT] == 0u)                      /* INTERNAL: the synth; EXTERNAL: snd_vocode takes USB channel 2 */
         syn_block(snd.car, n);
     else if (syn.sounding || syn.keys != fm1_in.notes)

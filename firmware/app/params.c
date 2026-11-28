@@ -18,10 +18,14 @@ enum {
     P_OCT,                                       /* the keys' octave, 0..6 = -3..+3 */
     P_LSYN, P_LVOC, P_LMOD,                      /* the mix: CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator) */
     P_INPUT,                                     /* the carrier: INTERNAL (the synth) / EXTERNAL (USB channel 2) */
+    P_LSYNC,                                     /* the LFO: FREE (RATE in Hz) or a tempo division */
+    P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT,       /* MIDI: the channel (0 OMNI), the clock's source, clock out, MIDI out */
     NPRM
 };
-enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT };   /* how a value is shown */
-enum { PG_VOC, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_ARP, PG_REV, PG_MIX, PG_GLO, NPAGES };
+enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH };   /* how a value is shown */
+enum { PG_VOC, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_LFO2, PG_ARP, PG_REV, PG_MIX, PG_GLO, PG_MIDI, NPAGES };
+
+static volatile uint8_t prm[NPRM];
 
 typedef struct {
     const char *name;
@@ -34,6 +38,12 @@ static const char *const ARPM_N[5] = {"UP", "DOWN", "UP-DOWN", "RANDOM", "PLAYED
 static const char *const ARPR_N[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
 static const char *const OUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 static const char *const IN_N[2] = {"INTERNAL", "EXTERNAL"};
+/* LFO SYNC: FREE, then a cycle of so many quarter notes (LSYNC_Q4 x 1/12: exact in twelfths) */
+static const char *const LSYNC_N[13] = {"FREE", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/4.",
+                                        "1/8.", "1/4T", "1/8T", "1/16T"};
+static const uint16_t LSYNC_Q12[13] = {0, 192, 96, 48, 24, 12, 6, 3, 18, 9, 8, 4, 2};   /* twelfths of a quarter */
+static const char *const CLKSRC_N[3] = {"INTERNAL", "EXTERNAL", "AUTO"};
+static const char *const ONOFF_N[2] = {"OFF", "ON"};
 static const char *const ARPO_N[4] = {"1", "2", "3", "4"};
 
 static const prm_t PRM[NPRM] = {
@@ -59,18 +69,51 @@ static const prm_t PRM[NPRM] = {
     [P_LSYN] = {"CARRIER", 0, 100, 0, F_PCT, 0}, [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
     [P_LMOD] = {"PROGRAM", 0, 100, 0, F_PCT, 0},
     [P_INPUT] = {"INPUT", 0, 1, 0, F_ENUM, IN_N},
+    [P_LSYNC] = {"SYNC", 0, 12, 0, F_ENUM, LSYNC_N},
+    [P_MCHAN] = {"CHANNEL", 0, 16, 0, F_MCH, 0},
+    [P_CLKSRC] = {"CLOCK", 0, 2, 2, F_ENUM, CLKSRC_N},
+    [P_CLKOUT] = {"CLOCK OUT", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_MIDIOUT] = {"MIDI OUT", 0, 1, 1, F_ENUM, ONOFF_N},
 };
 
+/* MIDI CC for each parameter (0: none), in and out: 0..127 onto the parameter's range (prm_from_cc / prm_to_cc).
+ * Solinaesque's numbers where the meaning is the same (resonance 71, cutoff 74, the ADSR 73 75 70 72, LFO rate 76,
+ * vibrato 77, the arp 102..105, tempo 106, reverb 91). The switches: CC_FREEZE, CC_ARP, CC_HOLD (>= 64 on) */
+static const uint8_t PRM_CC[NPRM] = {
+    [P_RES] = 71, [P_GAIN] = 26, [P_NOISE] = 27, [P_SPREAD] = 28,
+    [P_W1] = 12, [P_S1] = 13, [P_MIX] = 14, [P_W2] = 15, [P_S2] = 16, [P_COARSE] = 17, [P_FINE] = 18,
+    [P_CUT] = 74, [P_KEYT] = 19, [P_FENV] = 20, [P_FLFO] = 21,
+    [P_ATK] = 73, [P_DEC] = 75, [P_SUS] = 70, [P_REL] = 72,
+    [P_LRATE] = 76, [P_LSHAPE] = 22, [P_VIB] = 77, [P_VCA] = 78, [P_LSYNC] = 79,
+    [P_ARPMODE] = 102, [P_ARPRATE] = 103, [P_ARPOCT] = 104, [P_ARPGATE] = 105, [P_TEMPO] = 106,
+    [P_RVMIX] = 91, [P_RVSIZE] = 116, [P_RVDAMP] = 117,
+    [P_LSYN] = 85, [P_LVOC] = 86, [P_LMOD] = 87,
+};
+#define CC_FREEZE 80
+#define CC_ARP 107
+#define CC_HOLD 108
+
+static uint32_t prm_from_cc(uint32_t id, uint32_t v)   /* 0..127 -> the parameter's range (rounded) */
+{
+    uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
+    return PRM[id].min + (v * span + 63u) / 127u;
+}
+
+static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rounded) */
+{
+    uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
+    return span ? ((uint32_t)(prm[id] - PRM[id].min) * 127u + span / 2u) / span : 0u;
+}
+
 #define NONE 0xFFu
-static const char *const PAGE_NAME[NPAGES] = {"VOCODER", "OSC 1", "OSC 2", "FILTER", "ENV", "LFO", "ARP", "REVERB",
-                                              "MIX", "GLOBAL"};
+static const char *const PAGE_NAME[NPAGES] = {"VOCODER", "OSC 1", "OSC 2", "FILTER", "ENV", "LFO", "LFO 2", "ARP",
+                                              "REVERB", "MIX", "GLOBAL", "MIDI"};
 static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RES, P_GAIN, P_NOISE, P_SPREAD},   {P_W1, P_S1, P_MIX, NONE},       {P_W2, P_S2, P_COARSE, P_FINE},
     {P_CUT, P_KEYT, P_FENV, P_FLFO},      {P_ATK, P_DEC, P_SUS, P_REL},    {P_LRATE, P_LSHAPE, P_VIB, P_VCA},
+    {P_LSYNC, NONE, NONE, NONE},
     {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
-    {P_INPUT, P_OUT, NONE, NONE}};
-
-static volatile uint8_t prm[NPRM];
+    {P_INPUT, P_OUT, NONE, NONE},         {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
 
 static void prm_defaults(void)
 {

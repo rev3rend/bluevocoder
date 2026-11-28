@@ -269,6 +269,28 @@ then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 - Reverb lines 1031, 1153, 1301, 1489 samples (23..34 ms), allpasses 241 and 83; 20 KB of pool.
 - The settings record: a version byte, then every parameter (33 bytes).
 
+## MIDI (added 2026-11-28)
+
+- **Notes:** the keys send note-on / off (velocity 100) on the MIDI page's CHANNEL (OMNI: channel 1), or the
+  arpeggiator's notes with the arp on; MIDI notes in (USB and TRS) on the channel (OMNI: any) play the synth with
+  their velocity (a voice's level × velocity / 100; the keys play at 100). Notes received are not echoed.
+- **CCs, in and out:** every parameter on the pages has a CC (0..127 onto its range): RES 71, GAIN 26, NOISE 27,
+  SPREAD 28; OSC 1 WAVE 12, SHAPE 13, MIX 14; OSC 2 WAVE 15, SHAPE 16, COARSE 17, FINE 18; FILTER 74, KEY TRACK 19,
+  ENV 20, LFO 21; ATTACK 73, DECAY 75, SUSTAIN 70, RELEASE 72; LFO RATE 76, SHAPE 22, VIBRATO 77, VCA 78, SYNC 79;
+  ARP MODE 102, RATE 103, OCTAVES 104, GATE 105, TEMPO 106; REVERB MIX 91, SIZE 116, DAMP 117; CARRIER 85, VOCODER 86,
+  PROGRAM 87. Switches (≥ 64 on): FREEZE 80, ARP 107, HOLD 108. CC 120 / 123: every note off. A knob turned (and
+  FREEZE, ARP, HOLD, the tempo) sends its CC (MIDI OUT on); a CC received sets the value and is not sent back. The
+  GLOBAL and MIDI settings have none.
+- **Clock and transport:** PLAY starts and stops the transport: MIDI Start, clock at 24 a quarter of the internal
+  tempo (CLOCK OUT on), Stop; the arp steps on its ticks; PLAY's LED lit while it runs. CLOCK: INTERNAL (an incoming
+  clock ignored), EXTERNAL (only an incoming clock: the arp waits for one), AUTO (default: an incoming clock followed
+  while it comes, the internal one 0.5 s after it stops; PLAY then stops / continues the arp, nothing is sent, PLAY's
+  LED blinks). A start (PLAY or MIDI Start) restarts a synced LFO's cycle.
+- **LFO 2 page** (LFO pressed again): SYNC: FREE (RATE in Hz) or a cycle of 4 BARS, 2 BARS, 1 BAR, 1/2, 1/4, 1/8,
+  1/16, 1/4., 1/8., 1/4T, 1/8T, 1/16T of the tempo now (the incoming clock's while following one).
+- **MIDI page** (GLO a third time): CHANNEL (OMNI, 1..16), CLOCK (INTERNAL / EXTERNAL / AUTO), CLOCK OUT (on), MIDI OUT
+  (on: notes and CCs). Stored with the settings.
+
 ## Before the first install
 
 v0.1 has never run on an FM-1, and it changes the USB code the update path lives in.
