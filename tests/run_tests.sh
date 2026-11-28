@@ -19,6 +19,7 @@
 # APP (firmware/app/; change these with the app):
 #   app          the app on the host platform: the USB input, the synth, the vocoder in the app, the screen
 #                (app_test.c; build/shots/)
+#   sidecar      docs/synthaccess/BlueVocoder.json (MIDItoSpeech): as generated from the firmware, every CC it sends
 #   vocoder      vocoder.c against the author's gen~ export (vocoder_test.c, vocoder_ref.h from
 #                tools/gen_vocoder_ref.sh), and what a comparison cannot see
 # WEB:
@@ -71,6 +72,10 @@ run "app: the USB input, the synth, the vocoder in the app, the screen, HOME (bu
 # shellcheck disable=SC2086
 $CC $APP_FLAGS -o "$OUT/vocoder_test" tests/vocoder_test.c -lm
 run "vocoder: the author's gen~ export's output (tests/vocoder_ref.h), the freeze, silence, noise, limits" "$OUT/vocoder_test"
+# shellcheck disable=SC2086
+$CC $APP_FLAGS -o "$OUT/gen_synthaccess" tools/gen_synthaccess.c -lm
+run "MIDItoSpeech sidecar: current, every CC the firmware sends, in the screen's words" python3 tests/synthaccess_check.py \
+    "$OUT/gen_synthaccess" docs/synthaccess/BlueVocoder.json firmware/app/params.c
 
 # ---------------------------------------------------------------- sanitizers
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"

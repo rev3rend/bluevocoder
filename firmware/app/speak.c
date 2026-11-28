@@ -1,0 +1,194 @@
+/* SPDX-License-Identifier: GPL-3.0-only
+ * Copyright (C) 2026 R. Luke DuBois */
+/* What the screen reader says (main loop, after ui_frame, only while a reader listens: sr.c, the FM-1 Screen Reader
+ * https://charlesvestal.github.io/fm1-reader/). Each frame compares what the screen shows with the last frame and
+ * says what changed, in full words (fm1-reader's rules: no abbreviations or symbols, the important thing first, short):
+ *   a page        its name and its values ("filter page. filter low pass 1.2 kilohertz, key tracking 0 percent, ...")
+ *   a message     the footer's line when it changes, said after it settles (a knob turned: "oscillator 2 coarse plus 7
+ *                 semitones"; a button: "freeze on, the shape held"); a failure or USB MIDI only as a warning (KEEP)
+ *   the stream    the USB audio from the host starting and stopping ("U S B audio streaming", "U S B audio idle")
+ *   WHERE         the whole screen: the page, then the status (freeze, hold, arpeggiator, voices, octave, the load)
+ * The words come from the screen's own texts through spk(), which spells out what the small screen abbreviates.
+ * Modelled on Solinaesque's and Percolator's speak.c (the same author's FM-1 firmware). */
+
+static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how they are said */
+    {"RES", "resonance"},          {"OSC", "oscillator"},         {"ENV", "envelope"},
+    {"LFO", "L F O"},              {"ARP", "arpeggiator"},        {"VCA", "V C A"},
+    {"LP", "low pass"},            {"HP", "high pass"},           {"HZ", "hertz"},
+    {"KHZ", "kilohertz"},          {"MS", "milliseconds"},        {"S", "seconds"},
+    {"ST", "semitones"},           {"CT", "cents"},               {"%", "percent"},
+    {"BPM", "beats per minute"},   {"USB", "U S B"},              {"MIDI", "MIDI"},
+    {"CPU", "C P U"},              {"VOC", "vocoder load"},       {"OCT", "octave"},
+    {"UP-DOWN", "up down"},        {"PLAYED", "as played"},       {"OMNI", "omni"},
+    {"EXT", "external"},           {"INT", "internal"},           {"PROGRAM", "program"},
+    {"1/2", "half notes"},         {"1/4", "quarter notes"},      {"1/8", "eighth notes"},
+    {"1/16", "sixteenth notes"},   {"1/32", "thirty second notes"}, {"1/4.", "dotted quarter notes"},
+    {"1/8.", "dotted eighth notes"}, {"1/4T", "quarter note triplets"}, {"1/8T", "eighth note triplets"},
+    {"1/16T", "sixteenth note triplets"}, {"X", "times"},         {"Q", "Q"},
+    {"K1", "knob 1"},              {"K2", "knob 2"},              {"K3", "knob 3"},
+    {"K4", "knob 4"},              {"KNOBS", "knobs"},            {"1-4", "1 to 4"},
+    {"GLO", "global"},             {"SEQ", "sequence button"},    {"REC", "record button"},
+    {"-/+", "minus and plus"},     {"44.1K", "44.1 kilohertz"},
+};
+#define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
+
+static void sp_cat(char *d, unsigned max, const char *s)   /* append within max (with its 0) */
+{
+    unsigned n = str_len(d);
+    while (*s && n + 1u < max)
+        d[n++] = *s++;
+    d[n] = 0;
+}
+
+static void spk_tok(char *d, unsigned max, const char *t)   /* one token of screen text, spoken */
+{
+    char w[24];
+    unsigned i, n = str_len(t);
+    if (!n)
+        return;
+    if (str_len(d) && d[str_len(d) - 1u] != ' ')   /* (one space between words) */
+        sp_cat(d, max, " ");
+    for (i = 0; i < NSPK; i++)
+        if (str_eq(t, SPK_TOK[i][0])) {
+            sp_cat(d, max, SPK_TOK[i][1]);
+            return;
+        }
+    if ((t[0] == '+' || t[0] == '-') && n > 1u && t[1] >= '0' && t[1] <= '9') {   /* "+7" "-4": plus, minus */
+        sp_cat(d, max, t[0] == '+' ? "plus " : "minus ");
+        t++;
+    } else if (t[n - 1u] == ':') {               /* "PLAY:" -> "play," */
+        str_cpy(w, t, sizeof w);
+        w[n - 1u < sizeof w ? n - 1u : sizeof w - 1u] = 0;
+        t = w;
+        for (i = 0; w[i]; i++)
+            if (w[i] >= 'A' && w[i] <= 'Z')
+                w[i] = (char)(w[i] - 'A' + 'a');
+        sp_cat(d, max, w);
+        sp_cat(d, max, ",");
+        return;
+    }
+    for (i = 0; t[i] && i + 1u < sizeof w; i++)  /* the rest as written, in small letters */
+        w[i] = t[i] >= 'A' && t[i] <= 'Z' ? (char)(t[i] - 'A' + 'a') : t[i];
+    w[i] = 0;
+    sp_cat(d, max, w);
+}
+
+static void spk(char *d, unsigned max, const char *s)   /* screen text, spoken: by tokens; the middle dot a comma */
+{
+    char t[24];
+    unsigned k = 0;
+    for (;; s++) {
+        int end = !*s || *s == ' ' || (uint8_t)*s == 0xB7u;
+        if (!end && k + 1u < sizeof t) {
+            t[k++] = *s;
+            continue;
+        }
+        t[k] = 0;
+        spk_tok(d, max, t);
+        k = 0;
+        if ((uint8_t)*s == 0xB7u)
+            sp_cat(d, max, ",");
+        if (!*s)
+            break;
+    }
+}
+
+static void spk_page(char *d, unsigned max)      /* "filter page. filter low pass 1.2 kilohertz, key tracking ..." */
+{
+    char v[32];
+    uint32_t k, first = 1;
+    spk(d, max, PAGE_NAME[ui.page]);
+    sp_cat(d, max, " page.");
+    for (k = 0; k < 4u; k++) {
+        uint32_t id = PAGE_KNOB[ui.page][k];
+        if (id == NONE)
+            continue;
+        sp_cat(d, max, first ? " " : ", ");
+        first = 0;
+        spk(d, max, PRM[id].name);
+        prm_text(v, id);
+        sp_cat(d, max, " ");
+        spk(d, max, v);
+    }
+}
+
+static void spk_status(char *d, unsigned max)    /* "freeze on, hold off, ..., C P U 40 percent" */
+{
+    char b[16];
+    sp_cat(d, max, vc.freeze ? "freeze on" : "freeze off");
+    sp_cat(d, max, arp.hold ? ", hold on" : ", hold off");
+    sp_cat(d, max, arp.on ? ", arpeggiator on" : ", arpeggiator off");
+    if (prm[P_INPUT])
+        sp_cat(d, max, ", carrier external");
+    else {
+        unum(b, syn.sounding);
+        sp_cat(d, max, ", ");
+        sp_cat(d, max, b);
+        sp_cat(d, max, " of 6 voices");
+    }
+    sp_cat(d, max, ", octave ");
+    snum(b, (int32_t)prm[P_OCT] - 3);
+    spk_tok(d, max, b);
+    {
+        uint32_t st = rx_state();
+        sp_cat(d, max, st == ST_STREAM || st == ST_SIM ? ", U S B audio streaming" :
+                       st == ST_IDLE ? ", U S B audio idle" : ", U S B MIDI only");
+    }
+    sp_cat(d, max, ", C P U ");
+    unum(b, cpu_pct());
+    sp_cat(d, max, b);
+    sp_cat(d, max, " percent");
+}
+
+static struct {
+    uint8_t page, on, state;
+    char msg[40];                /* the footer's message last said ("" none) */
+} sk = {.page = 0xFF};
+
+static void speak_frame(void)
+{
+    char d[SR_MAX * 3u];
+    uint32_t st = rx_state();
+    sr_tick(fm1_ms);
+    if (!sr_on()) {
+        sk.on = 0;
+        return;
+    }
+    if (sr_where() || !sk.on) {                  /* the whole screen: the first HELLO, or the reader asked */
+        sk.on = 1;
+        d[0] = 0;
+        spk_page(d, sizeof d);
+        sp_cat(d, sizeof d, ". ");
+        spk_status(d, sizeof d);
+        sr_say_long(d, SR_NOW);
+        sk.page = ui.page;
+        sk.state = (uint8_t)st;
+        str_cpy(sk.msg, msg_on() ? ui.msg : "", sizeof sk.msg);
+        return;
+    }
+    if (ui.page != sk.page) {                    /* a page: its name and values, after 200 ms on it */
+        sk.page = ui.page;
+        d[0] = 0;
+        spk_page(d, sizeof d);
+        sr_later(d, SR_NOW, 200u, fm1_ms);
+        str_cpy(sk.msg, msg_on() ? ui.msg : "", sizeof sk.msg);   /* (the page's jump message: said with it) */
+        return;
+    }
+    if (msg_on() && !str_eq(ui.msg, sk.msg)) {   /* a message: a knob or a button; said once it settles */
+        str_cpy(sk.msg, ui.msg, sizeof sk.msg);
+        d[0] = 0;
+        spk(d, sizeof d, ui.msg);
+        if (ui.msg_warn && (str_eq(ui.msg, "SAVE FAILED") || ui.msg[0] == 'U'))   /* a failure, USB MIDI only */
+            sr_say(d, SR_KEEP);
+        else
+            sr_later(d, SR_NOW, 120u, fm1_ms);
+    } else if (!msg_on())
+        sk.msg[0] = 0;
+    if (st != sk.state) {                        /* the USB audio from the host */
+        sk.state = (uint8_t)st;
+        d[0] = 0;
+        sp_cat(d, sizeof d, st == ST_STREAM || st == ST_SIM ? "U S B audio streaming" :
+                            st == ST_IDLE ? "U S B audio idle" : "U S B MIDI only");
+        sr_say(d, 0);
+    }
+}

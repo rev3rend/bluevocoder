@@ -13,7 +13,9 @@
  *   fx.c      the reverb (Solinaesque's network, shorter lines)
  *   sound.c   the audio ISR: MIDI, synth, vocoder, reverb, the output's routing, the meters and loads
  *   data.c    the settings record (SAVE, power-on)
- *   ui.c      the panel: pages, controls, LEDs, lazy drawing by rows */
+ *   sr.c      the screen reader link (the fm1-reader protocol): SysEx in and out, never blocking
+ *   ui.c      the panel: pages, controls, LEDs, lazy drawing by rows
+ *   speak.c   what the screen reader says: what changed on the screen, in full words */
 #ifndef APP_NAME
 #define APP_NAME "BLUE VOCODER"
 #endif
@@ -34,7 +36,9 @@
 #include "fx.c"
 #include "sound.c"
 #include "data.c"
+#include "sr.c"
 #include "ui.c"
+#include "speak.c"
 
 static void app_init(void)
 {
@@ -43,7 +47,19 @@ static void app_init(void)
     ui_draw();
 }
 
-static void app_frame(void) { ui_frame(); }
+static void app_frame(void)
+{
+    ui_frame();
+    speak_frame();                               /* (speak.c: what changed, to a listening screen reader) */
+}
+
+static void app_sysex(void)                      /* the reader's frames; the rest stays for the update entry */
+{
+    const uint8_t *p;
+    uint32_t n;
+    if (ota_frame_get(&p, &n) && sr_frame(p, n, fm1_ms))
+        ota_frame_done();
+}
 
 static void app_audio(int32_t *out, uint32_t n) { snd_block(out, n); }
 

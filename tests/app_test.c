@@ -1090,6 +1090,121 @@ static void midi(void)
     drain_midi_out();
 }
 
+/* ------------------------------------------------------------ the screen reader (fm1-reader) --- */
+static void sr_hello(void)
+{
+    static const uint8_t HELLO[5] = {0x7D, 0x53, 0x52, 1, 1};   /* (between F0 and F7) */
+    host_sysex_in(HELLO, sizeof HELLO);
+}
+
+/* the SAYs sent since the last call, joined with " | " into out; the flags of the last one */
+static uint32_t sr_heard(char *out, uint32_t max, uint32_t *flags)
+{
+    static uint32_t pos;
+    uint32_t i = pos, n = 0, says = 0;
+    out[0] = 0;
+    while (i + 6u < host_sx_out_len) {
+        if (host_sx_out[i] == 0xF0 && host_sx_out[i + 1u] == 0x7D && host_sx_out[i + 4u] == 16u) {
+            uint32_t j = i + 6u;
+            if (flags)
+                *flags = host_sx_out[i + 5u];
+            if (says++ && n + 3u < max)
+                out[n++] = ' ', out[n++] = '|', out[n++] = ' ';
+            while (j < host_sx_out_len && host_sx_out[j] != 0xF7 && n + 1u < max)
+                out[n++] = (char)host_sx_out[j++];
+            out[n] = 0;
+            i = j;
+        }
+        i++;
+    }
+    pos = host_sx_out_len;
+    return says;
+}
+
+static void reader(void)
+{
+    char said[2048];
+    uint32_t fl = 0;
+    power_cycle();
+    host_sx_out_len = 0;
+    frames(10);
+    check("no reader: nothing sent (a DAW on the port sees no bytes)", host_sx_out_len == 0u);
+    sr_hello();
+    frames(2);
+    check("HELLO: answered with the name and version", host_sx_out_len > 10u && host_sx_out[4] == 1u &&
+          !memcmp(host_sx_out + 6, APP_NAME " " APP_VERSION, sizeof(APP_NAME " " APP_VERSION) - 1u));
+    sr_heard(said, sizeof said, &fl);
+    printf("  (on HELLO: \"%s\")\n", said);
+    check("  then the whole screen (in parts: SAYs of 160 at most): the page, its values, the status",
+          strstr(said, "vocoder page.") && strstr(said, "resonance 0.50, gain 0.50, noise 0.20, spread 0.50.") && strstr(said, "freeze off") &&
+          strstr(said, "0 of 6 voices") && strstr(said, "U S B audio idle") && !strstr(said, "  "));
+    set_page(PG_FILT);
+    frames(20);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (a page: \"%s\")\n", said);
+    check("a page: its name and values in full words",
+          !strcmp(said, "filter page. filter off, key track 0 percent, envelope 0.00, L F O 0.00"));
+    set_page(PG_OSC2);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    host_turn(EN_K3, 7);
+    frames(20);
+    sr_heard(said, sizeof said, &fl);
+    printf("  (a knob: \"%s\")\n", said);
+    check("a knob: its value, spelled out (oscillator 2 coarse plus 7 semitones)",
+          !strcmp(said, "oscillator 2 coarse plus 7 semitones") && fl == SR_NOW);
+    set_page(PG_FILT);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    host_turn(EN_K1, -45);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("  the filter: \"filter low pass 312 hertz\"", !strcmp(said, "filter low pass 312 hertz"));
+    tap(B_REC);
+    frames(20);
+    sr_heard(said, sizeof said, 0);
+    check("a button: \"freeze on, the shape held\"", !strcmp(said, "freeze on, the shape held"));
+    flash_ok = 0;
+    tap(B_SAVE);
+    frames(2);
+    sr_heard(said, sizeof said, &fl);
+    flash_ok = 1;
+    check("a failure: said as a warning (KEEP)", !strcmp(said, "save failed") && fl == SR_KEEP);
+    {
+        static const uint8_t WHERE[4] = {0x7D, 0x53, 0x52, 3};
+        host_sysex_in(WHERE, sizeof WHERE);
+        frames(2);
+        sr_heard(said, sizeof said, 0);
+        check("WHERE: the whole screen again", strstr(said, "filter page.") && strstr(said, "freeze on"));
+    }
+    {   /* no upper-case abbreviations left in any page's readout (the rules: full words) */
+        uint32_t p2, bad = 0, i;
+        for (p2 = 0; p2 < NPAGES; p2++) {
+            char d[SR_MAX * 3u];
+            set_page(p2);
+            d[0] = 0;
+            spk_page(d, sizeof d);
+            for (i = 0; d[i]; i++)
+                if (d[i] >= 'A' && d[i] <= 'Z' && !(d[i] == 'L' || d[i] == 'F' || d[i] == 'O' || d[i] == 'V' ||
+                                                    d[i] == 'C' || d[i] == 'A' || d[i] == 'U' || d[i] == 'S' ||
+                                                    d[i] == 'B' || d[i] == 'M' || d[i] == 'I' || d[i] == 'D' ||
+                                                    d[i] == 'P' || d[i] == 'Q'))
+                    bad++;
+            if (p2 == PG_MIDI)
+                printf("  (MIDI page: \"%s\")\n", d);
+        }
+        check("every page's readout: no abbreviation left (only spelled letters: L F O, U S B, MIDI)", bad == 0u);
+    }
+    host_sx_out_len = 0;
+    frames(400);                                 /* 6.4 s without a HELLO: the reader is gone */
+    {
+        uint32_t before = host_sx_out_len;
+        tap(B_REC);
+        frames(20);
+        check("no HELLO for 5 s: the reader gone, nothing more sent", !sr_on() && host_sx_out_len == before);
+    }
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1100,6 +1215,7 @@ int main(void)
     seq();
     output();
     midi();
+    reader();
     panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
