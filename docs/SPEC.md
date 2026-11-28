@@ -160,8 +160,9 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
   ~93 ms, red over 80 %; the output meter.
 - **Output level:** the vocoder's output × 2 (`MAKEUP`, `firmware/app/sound.c`), then a soft clip above −6 dBFS; the
   synth's voices peak at −12 dBFS each. To be tuned by ear.
-- **Built (2026-11-27):** the port matches the gen~ export to about −80 dB (`tests/vocoder_test.c`); host tests and
-  the emulator green; never run on the unit before its first install.
+- **Built and installed (2026-11-27):** the port matches the gen~ export to about −80 dB (`tests/vocoder_test.c`).
+  On the unit it sounds right (the author); the load peaks at **CPU 41 %** (the whole audio ISR), of which **VOC
+  31 %** is the 16-band filter bank, so the synth, the USB streams and the rest take ~10 %: ~59 % left.
 - **Install from the shell:** `python3 tools/fm1_install.py build/firmware.fwsc` with Miniconda's `python3` (it has
   `mido` and `python-rtmidi`), as in the author's other FM-1 projects.
 
