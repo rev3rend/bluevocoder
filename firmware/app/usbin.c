@@ -3,10 +3,11 @@
 /* The audio from the host (docs/SPEC.md "Audio path"): the receive ring between USB and the audio ISR, the
  * stream's state and counters, and a small resampler that follows the host's clock.
  *
- * Who runs what: uac_out_packet is the producer (usb.c calls it from the TIMER5 ISR with each packet; on the host
- * platform the simulated host below calls it at the start of the audio ISR); rx_block is the consumer, in the audio
- * ISR. The USB poll never runs inside the audio ISR (main.c: it waits for the render to end), so the consumer may
- * also reset the producer's counters. The producer writes the frames, then w; the consumer reads w, then the frames.
+ * Who runs what: uac_out_packet is the producer (usb.c calls it from the TIMER5 ISR with each packet, also nested
+ * inside the audio ISR's render: main.c usb_audio_nested; on the host platform the simulated host calls it at the
+ * start of the audio ISR); rx_block is the consumer, in the audio ISR. One writer each: the producer writes the frames,
+ * then w, and its own counters (never reset: the screen counts from a baseline; a new stream's mark goes to it as a
+ * request); the consumer reads w, then the frames, and writes r.
  *
  * The clocks: the host sends 44,100 frames a second by its own clock (an adaptive sink: no feedback endpoint); the
  * FM-1's I2S runs at about 44,117.6 Hz (audio.c DAC_TICKS), ~400 ppm faster. Played one for one the ring would run
@@ -47,6 +48,7 @@ static struct {
     volatile int32_t step;       /* input frames per output frame, Q16 */
     volatile uint32_t underruns, fill_now, fill_min, fill_max, fill_avg_q4, elapsed;   /* elapsed: frames played */
     volatile uint8_t reset_req;  /* main loop -> ISR: the counters to zero (EDIT) */
+    volatile uint8_t prod_mark;  /* consumer -> producer: in_frames from now (a new stream) */
 } rx = {.step = STEP_ONE};
 
 /* ------------------------------------------------------------ producer --- */
@@ -55,6 +57,10 @@ static struct {
 static void uac_out_packet(const int16_t *lr, uint32_t frames)
 {
     uint32_t w = rx.w, i;
+    if (rx.prod_mark) {
+        rx.prod_mark = 0;
+        rx.in_frames = w - rx.r;
+    }
     if (!frames || frames > RX_MAXP) {
         rx.bad++;
         return;
@@ -73,7 +79,8 @@ static void uac_out_packet(const int16_t *lr, uint32_t frames)
 /* ------------------------------------------------------------ consumer --- */
 static __attribute__((noinline)) void rx_reset_counters(void)
 {
-    rx.underruns = rx.overruns = rx.bad = 0;
+    rx.underruns = 0;                            /* (overruns, bad: the producer's; the screen counts them from a
+                                                  * baseline EDIT takes, ui.c drops) */
     rx.fill_min = 0xFFFFFFFFu;
     rx.fill_max = 0;
 }
@@ -85,7 +92,7 @@ static __attribute__((noinline)) void rx_stream_edge(int start)
         rx.primed = 0;
         rx.starved = 0;
         rx.elapsed = 0;
-        rx.in_frames = rx.w - rx.r;
+        rx.prod_mark = 1;
         rx.fill_min = 0xFFFFFFFFu;
         rx.fill_max = 0;
     } else {                                     /* the host stopped: what is left is dropped (it fades out) */

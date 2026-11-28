@@ -227,8 +227,15 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
 second press to GLOBAL, ARP held to ARP.
 
-**MIX** (added 2026-11-27): three levels, 0..100 %: the dry synth (the carrier), the vocoder, the dry voice (the
-modulator: the USB input's L + R / 2); defaults 0 %, 100 %, 0 %. Summed before the reverb (all three go through it),
+**MIX** (added 2026-11-27; renamed 2026-11-28): CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator: the
+USB input's L + R / 2), 0..100 %; defaults 0 %, 100 %, 0 %.
+
+**USB audio under load** (found 2026-11-28: the dry PROGRAM garbled, breaking up): the platform's USB poll (2 kHz,
+TIMER5) waited for the render to end; at v0.3's load a render takes ~1.2 ms of each 2.9 ms half, longer than the host's
+1 ms between packets, so a packet was overwritten before it was read (a jump in the audio; the vocoder's slow
+envelopes hid it). Now the two isochronous endpoints are served from TIMER5 nested in the render too
+(`usb_audio_nested`, as Felucca served its audio input), and the HOST row's DROPS counts packets lost at the
+endpoint as well (EDIT: from a baseline, the USB side's counters are its own). Summed before the reverb (all three go through it),
 then the soft clip. The vocoder's ×2 make-up is inside its level; the dry synth and voice are at unity at 100 %.
 Stored with the settings (appended to the record: an older record leaves them at their defaults). REC: the freeze (as v0.2); SEQ: hold; ARP: the arp; OCT− / OCT+: the octave; EDIT: the counters; SAVE: store
 every setting (one record, loaded at power-on; SAVED / SAVE FAILED shown); HOME at power-on: USB MIDI only (as

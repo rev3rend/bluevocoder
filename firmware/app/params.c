@@ -16,7 +16,7 @@ enum {
     P_OUT,                                       /* the output routing */
     P_TEMPO,                                     /* the arp's internal tempo, BPM */
     P_OCT,                                       /* the keys' octave, 0..6 = -3..+3 */
-    P_LSYN, P_LVOC, P_LMOD,                      /* the mix: the dry synth, the vocoder, the dry voice (modulator) */
+    P_LSYN, P_LVOC, P_LMOD,                      /* the mix: CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator) */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT };   /* how a value is shown */
@@ -54,8 +54,8 @@ static const prm_t PRM[NPRM] = {
     [P_OUT] = {"OUTPUT", 0, 2, 2, F_ENUM, OUT_N},
     [P_TEMPO] = {"TEMPO", 40, 240, 120, F_BPM, 0},
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
-    [P_LSYN] = {"SYNTH", 0, 100, 0, F_PCT, 0},   [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
-    [P_LMOD] = {"VOICE", 0, 100, 0, F_PCT, 0},
+    [P_LSYN] = {"CARRIER", 0, 100, 0, F_PCT, 0}, [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
+    [P_LMOD] = {"PROGRAM", 0, 100, 0, F_PCT, 0},
 };
 
 #define NONE 0xFFu

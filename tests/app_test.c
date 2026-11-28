@@ -239,7 +239,12 @@ static void input(void)
     run(4096);
     tap(B_EDIT);
     host_render(buf, CTL);
-    check("EDIT: the counters to zero", !rx.underruns && !rx.overruns && !rx.bad);
+    check("EDIT: the dropouts shown from zero again (the producer's from a baseline)", drops() == 0u && !rx.underruns);
+    b = drops();
+    for (i = 0; i < RX_N / CTL + 1u; i++)        /* (a ring full again: one more overrun counts) */
+        feed_block(1, 1);
+    check("  and they count on from there", drops() == b + 1u);
+    run(4096);
 }
 
 static void clocks(void)
@@ -624,7 +629,7 @@ static void output(void)
         check("reverb: the tail ends in exact silence", peak(buf, 4096, 2) == 0 && rv.lp[0] == 0.0f && rv.tail == 0);
     }
     /* the mix: the defaults (vocoder 100 %, the others 0); the dry synth alone; the dry voice alone; all reverberated */
-    check("MIX defaults: SYNTH 0 %, VOCODER 100 %, VOICE 0 %", PRM[P_LSYN].def == 0u && PRM[P_LVOC].def == 100u &&
+    check("MIX defaults: CARRIER 0 %, VOCODER 100 %, PROGRAM 0 %", PRM[P_LSYN].def == 0u && PRM[P_LVOC].def == 100u &&
           PRM[P_LMOD].def == 0u);
     prm_defaults();
     prm[P_RVMIX] = 0;
@@ -637,7 +642,7 @@ static void output(void)
     prm[P_LSYN] = 100;
     host_render(buf, 4096);
     host_render(buf, 4096);
-    check("SYNTH 100 %: the dry synth heard (a saw at ~-12 dB a voice)", peak(buf, 4096, 2) > 5000 && peak(buf, 4096, 2) < 14000);
+    check("CARRIER 100 %: the dry synth heard (a saw at ~-12 dB a voice)", peak(buf, 4096, 2) > 5000 && peak(buf, 4096, 2) < 14000);
     check("  mono: left = right", buf[1000] == buf[1001]);
     fm1_in.notes = 0;
     prm[P_LSYN] = 0;
@@ -645,11 +650,11 @@ static void output(void)
     sim.on = 1;                                  /* a voice, no key */
     run(FS / 2u);
     host_render(buf, 4096);
-    check("a voice, no key, VOICE 0 %: silence", peak(buf, 4096, 2) == 0);
+    check("a voice, no key, PROGRAM 0 %: silence", peak(buf, 4096, 2) == 0);
     prm[P_LMOD] = 100;
     host_render(buf, 4096);
     host_render(buf, 4096);
-    check("VOICE 100 %: the dry voice heard (the input's L + R / 2)", peak(buf, 4096, 2) > 3000);
+    check("PROGRAM 100 %: the dry voice heard (the input's L + R / 2)", peak(buf, 4096, 2) > 3000);
     prm[P_LVOC] = 0;                             /* (the voice through the reverb, the vocoder off) */
     prm[P_RVMIX] = 100;
     prm[P_RVSIZE] = 80;
@@ -657,6 +662,8 @@ static void output(void)
     sim.on = 0;                                  /* the stream stops: its ring plays out and fades (~30 ms) */
     run(3072);
     host_render(buf, 4096);
+    check("the names: CARRIER, VOCODER, PROGRAM", !strcmp(PRM[P_LSYN].name, "CARRIER") &&
+          !strcmp(PRM[P_LVOC].name, "VOCODER") && !strcmp(PRM[P_LMOD].name, "PROGRAM"));
     check("the dry voice goes through the reverb: a tail after it stops", peak(buf, 4096, 2) > 20 && rx.fade == 0);
     sim.on = 0;
     prm_defaults();

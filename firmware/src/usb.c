@@ -1436,6 +1436,22 @@ static void uaco_service(void)
 }
 #endif
 
+#if FELUCCA_UAC
+/* TIMER5 nested in the audio ISR (main.c), at the USB poll's 2 kHz: the isochronous endpoints only, so a long render
+ * does not make a packet wait (Felucca served its audio input from here too). Safe: every SIE access is a TIMER5
+ * one, and TIMER5 never preempts itself (the usb_poll it interrupts is never one: ALNK0 cannot preempt TIMER5) */
+static void usb_audio_nested(void)
+{
+    if (!usb.up || !usb.config || !USB_UAC_ON)
+        return;
+    uac_service();
+#if FELUCCA_UAC_OUT
+    if (uaco.alt)
+        uaco_service();
+#endif
+}
+#endif
+
 #if FELUCCA_DISK
 /* TIMER5: the disk's EP1, a packet each way a poll at most (64 bytes a 0.5 ms: ~128 KB/s). OUT: a CBW (or a write's
  * data, dropped) to msc.c, left in the FIFO (NAKed) while the status of the last command is still to go. IN: the next

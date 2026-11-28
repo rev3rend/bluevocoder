@@ -8,9 +8,12 @@
 extern uint32_t _data_start[], _data_end[], _data_load[], _bss_start[], _bss_end[];
 extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[];
 
-/* TIMER5 outranks ALNK0, so the scan keeps its 100 us pace while a half buffer renders. Nested in ALNK0 it only scans
- * (GPIO + fm1_in, nothing the audio ISR touches) and counts ms; USB and UART polls wait for the first tick after the
- * render, and the time spent nested is handed to the audio ISR so its load figures stay render-only. */
+/* TIMER5 outranks ALNK0, so the scan keeps its 100 us pace while a half buffer renders. Nested in ALNK0 it scans
+ * (GPIO + fm1_in, nothing the audio ISR touches), counts ms and, with USB audio built, serves the two isochronous
+ * endpoints (usb_audio_nested: a packet a 1 ms frame each way must not wait for a long render, ~1.2 ms in Blue
+ * Vocoder v0.3, or the host's next packet overwrites the last); the rest of the USB poll and the UART poll wait for
+ * the first tick after the render. The time spent nested is handed to the audio ISR so its load figures stay
+ * render-only. */
 void fm1_timer5_irq(void)
 {
     static uint32_t sub, owed;
@@ -37,6 +40,10 @@ void fm1_timer5_irq(void)
         sub = 0;
     if (felucca_dbg.in_audio) {
         felucca_dbg.nested++;
+#if FELUCCA_UAC
+        if (usb_due)
+            usb_audio_nested();
+#endif
         t5_nested_ticks += fm1_ticks() - t0;
         return;
     }

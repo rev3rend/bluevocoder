@@ -48,6 +48,7 @@ static struct {
     uint8_t hot[NPK];
     uint8_t band_h[VB];
     uint32_t overlaps;
+    uint32_t drops_base;         /* the producer's dropouts when EDIT was pressed */
 } ui = {.drawn_page = 0xFF};
 
 /* ------------------------------------------------------------ helpers --- */
@@ -177,7 +178,19 @@ static void lv_overlap(const char *label, const aafont_t *lf, const char *value,
         ui.overlaps++;
 }
 
-static uint32_t drops(void) { return rx.underruns + rx.overruns + rx.bad; }
+/* the dropouts: the ring's (underruns, overruns, bad packets) and, on the unit, packets lost before it (a packet
+ * overwritten in EP4 before it was read: usb.c uaco). The producer's counters (the USB side's) are only ever written
+ * there: EDIT takes a baseline (drops_base) instead of zeroing them */
+static uint32_t drops_prod(void)
+{
+#if FELUCCA_UAC_OUT
+    return rx.overruns + rx.bad + uaco.overruns + uaco.bad;
+#else
+    return rx.overruns + rx.bad;
+#endif
+}
+
+static uint32_t drops(void) { return rx.underruns + (drops_prod() - ui.drops_base); }
 static uint32_t cpu_pct(void) { return audio_cpu_q8 * 100u / 256u; }   /* the whole audio ISR (audio.c) */
 static uint32_t voc_pct(void) { return snd.voc_q8 * 100u / 256u; }     /* the vocoder alone (sound.c) */
 
@@ -566,6 +579,7 @@ static void ui_buttons(void)
 #if FELUCCA_UAC
         uac.underruns = uac.overruns = uac.missed = 0;
 #endif
+        ui.drops_base = drops_prod();
         msg("COUNTERS RESET", 0);
     }
     if (pressed & panel_mask(B_SAVE)) {          /* ~50 ms: the audio fades out and in around the erase */
