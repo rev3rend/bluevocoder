@@ -105,6 +105,9 @@ FM1_INLINE void fm1_usb_ep4_send(void *p, uint32_t n)
     FM1_USB_EP4_CNT = n;
     __asm__ volatile("csync" ::: "memory");
 }
+/* EP4 OUT (Blue Vocoder: the USB audio stream from the host, isochronous): the receive DMA address, as EP4's
+ * transmit one, in its own register (SDK usb_set_dma_raddr, id 0, ep 4). Never run on a unit before v0.1. */
+FM1_INLINE void fm1_usb_ep4_rxbuf(void *p) { FM1_USB_EP4_RADR = (uint32_t)(uintptr_t)p; }
 FM1_INLINE void fm1_usb_rx_sync(void) { __asm__ volatile("ssync" ::: "memory"); }
 
 FM1_INLINE void fm1_usb_ep_enable(uint32_t eps) { FM1_USB_CON0 &= ~(eps << 19); }

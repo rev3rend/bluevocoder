@@ -2,206 +2,127 @@
 
 ## What it is
 
-Blue Vocoder is a vocoder for the M-VAVE FM-1. Its **modulator** streams in from a computer or phone over USB audio:
-the FM-1 presents itself as a class-compliant USB audio device (UAC1) and plays as a speaker. Its **carrier** is
-a polysynth inside the unit, played on the keys or over MIDI. The FM-1 has no analog audio input, and this firmware
-never turns on the Bluetooth radio, so USB is the only way audio gets in.
+Blue Vocoder will be a vocoder for the M-VAVE FM-1: its **modulator** streams in from a computer over USB audio, its
+**carrier** is a polysynth inside the unit. The FM-1 has no analog audio input and this firmware never turns on
+the Bluetooth radio, so USB is the only way audio gets in.
 
-The first version, **v0.1, is an I/O test and not yet a vocoder.** It shows that audio can be received over USB
-reliably and played out of the speaker and headphone jack with low latency, next to a simple test synth that
-stands in for the carrier. It measures the round-trip latency on the unit itself. The vocoder gets specified once
-v0.1 has run on hardware (milestone M5). Its DSP algorithm is the author's own and will be given then: nothing in
-v0.1 assumes a particular vocoder design (filter bank, FFT or otherwise).
+**v0.1 is the USB audio test, nothing else:** the FM-1 is a class-compliant USB audio device in both directions.
+What the computer sends to it comes out of the speaker and the headphone jack **and goes straight back to the
+computer over USB**, so the round trip can be measured on the computer (the author's Max/MSP patch). No synth, no
+test signals, no settings. The vocoder (its DSP algorithm is the author's own, given at that stage: nothing here
+assumes a design) comes after v0.1 has run on hardware.
 
-**This is platform work as well as app work.** The kit's USB stack (`firmware/src/usb.c`) can only *send* audio:
-with `FELUCCA_UAC=1` the FM-1 acts as a USB microphone (isochronous IN on EP4). Receiving audio means a new
-isochronous OUT endpoint, a receive ring, and a clock correction for the drift between the FM-1's I2S clock
-(about 44,117.6 Hz) and the host's 44,100 Hz. All of this sits in the same file as the SysEx firmware-update path,
-which must keep working (see "Risks").
+## USB
 
-## Controls (v0.1)
+One device, the kit's USB name ("Felucca", so the installers find it), VID 1209 PID 0001, bcdDevice 3.58:
 
-| Control | What it does |
-| --- | --- |
-| 27 keys | Play the test synth (4 voices, saw with a one-pole low-pass and an AR envelope, fixed velocity). The key LED lights while its note sounds. |
-| OCT− / OCT+ | Octave down / up for the keys (−2..+2, shown on screen). |
-| OCT− + OCT+ held 5 s | Recovery (the platform's; not used by the app). |
-| SELECT (encoder) | Page: METERS → LINK → LATENCY (wraps). |
-| HOME | Go to the METERS page. |
-| PLAY | Send one latency ping (LATENCY page opens if not shown). |
-| PLAY held 1 s | Continuous pings, one every 500 ms, until PLAY is pressed again. |
-| EDIT | Reset the counters (dropouts, min/max fill, latency statistics). |
-| SAVE | Store the settings (one record). The screen confirms "SAVED". |
-| KNOB 1 | USB input gain, −∞ / −40..+12 dB in 1 dB steps (default 0 dB). |
-| KNOB 2 | Test synth level, −∞ / −40..0 dB (default −6 dB). |
-| KNOB 3 | Test synth filter cutoff, 0..127 (default 90). |
-| KNOB 4 | Test synth release, 0..127 (≈5 ms..2 s, default 30). |
-| ALGORITHM (encoder) | Input mode: STEREO / MONO (L+R)/2 / LEFT / RIGHT. Mono modes play the result on both sides. |
-| PRESETS (encoder) | "SOON" (vocoder presets). |
-| FX, SCL, ENV, LFO, GLO, ARP, SEQ, REC | "SOON" on screen (vocoder pages, later milestones). |
-| MASTER pot | Output volume (read by the app, as in Percolator: the kit's platform does not use it). |
-
-Output goes to the speaker and the headphone jack the way the platform already handles them.
-
-## Screens (240 × 240, dark)
-
-Palette: the kit's ICE palette (dark blue background, light text, blue for meters and values, its warm accent for
-warnings and "SOON"), red for dropouts, clips and errors. The top bar on every page shows the name, the page name and
-a USB state dot (dim: OFF, no USB audio in this build; mid grey: idle; blue: streaming; the accent: the simulated
-host of the host tests and the emulator). The footer shows the page's hints, or for 1.5 s what a control just did.
-
-The pages are drawn lazily by rows: each row (a meter, a counter) has its own signature and is sent to the panel
-only when it changes.
-
-### METERS
-
-- Peak meters with a hold for USB IN L and R (after gain), the test synth, and the output L and R; dB scale −60..0,
-  red over −1 dBFS.
-- Three lines of text: the input mode and gain, and the octave; the synth level, and the clip counter (output
-  samples at full scale since the last reset, red when not 0); the synth's cutoff (Hz) and release (ms).
-
-### LINK
-
-- Stream: "OFF: SOON (M1)" (until the audio OUT endpoint exists) / "IDLE" / "44.1K 16-BIT STEREO" /
-  "SIMULATED 44.1K".
-- Receive ring: a bar with the current fill and min/max marks, the target band drawn, the value in frames and ms.
-- Counters: underruns (the ring ran dry and packets came back within 20 ms: a gap; a host that stops is not an
-  underrun), overruns (packet dropped, ring full), packets per second, bad packets (empty or over 64 frames).
-- Clock: host-to-FM-1 drift in ppm (measured from 1 s into the stream, shown after 5 s) and the correction
-  currently applied (the feedback value, or the resampling ratio; "SOON (M3)" until then).
-- Uptime of the current stream (mm:ss), so a long run without dropouts can be read off.
-
-### LATENCY
-
-- Last, min, max and mean round trip in ms (and samples), the number of pings, the number of timeouts.
-- The FM-1's own share, which is known exactly (the receive ring's mean wait plus the output buffering), shown
-  separately; the host's share is the rest.
-- Status: "PRESS PLAY", "WAITING", "OK", "TIMEOUT: IS THE HOST LOOPING USB IN TO OUT?".
-- One line of instructions: loop the FM-1's USB input back to its USB output on the computer.
-
-The pages draw lazily (a signature per page, redrawn only when a shown value changes); meters update at the frame
-rate.
-
-## Sound
-
-- **Input path:** USB OUT packets (16-bit stereo, 44.1 kHz) go into a receive ring (a few hundred frames), and the
-  audio ISR takes one frame per output frame. Then come the input mode, the gain, the mix and the output. With no
-  stream, the input is silence. When a stream starts, the ring is primed to its target fill before the output reads
-  it; an underrun plays silence and is counted, with no clicks from stale data (a short fade in and out on start and
-  stop of the stream).
-- **Clock:** an asynchronous OUT endpoint with an explicit feedback endpoint (UAC1, 10.14 format), so the host
-  sends 44 or 45 frames per 1 ms packet as the FM-1's clock asks. The fallback, if a host ignores feedback, is a
-  slow adaptive resampling steered by the ring's fill. Which is used is shown on LINK.
-- **Output to the host (for the latency test):** the kit's existing UAC IN (USB microphone) path is enabled
-  (`FELUCCA_UAC=1`, 44.1 kHz only, `FELUCCA_UAC_48K=0`). It carries the test synth plus the latency ping, **never
-  the received input**: a host that loops its input back to its output would otherwise feed the input round for
-  ever. (The kit's UAC IN taps the master output; M4 gives it this stream instead.)
-- **Test synth:** 4 voices, each a band-limited saw (PolyBLEP) with a one-pole low-pass (100 Hz..18 kHz) and an
-  AR envelope (attack ~5 ms, release 5 ms..2 s to −60 dB), a voice peaking at about −9 dBFS, mixed at the synth
-  level. The keys' octave applies at the press (a key's note-off matches the note it started). Note-off on key release, on MIDI note-off / note-on with velocity 0, on all-notes-off (CC 123), and
-  in `app_audio_stop`. Voice stealing: oldest.
-- **Effects:** none in v0.1.
-- **Budget:** the ring and the counters are a few KB of RAM; the ISR cost is the 4 voices plus a copy per frame, a
-  light load. Both are measured with `budget_report.sh`. The vocoder's algorithm gets planned against what is
-  left.
-
-## Latency measurement
-
-1. On PLAY, the FM-1 writes a ping (four samples of ±30000, alternating: a burst at Nyquist that music does not
-   make) into the stream it *sends* to the host (UAC IN), and notes the frame counter.
-2. On the host, the FM-1's input is looped straight to its output (a helper script, `tools/usb_loopback.py`, using
-   the system's audio API, or a DAW with input monitoring).
-3. The FM-1 watches the received stream (before gain, left channel) for three steps over 20000 in a row with
-   alternating sign, and computes the round trip in frames, then in ms. No return after 1 s counts as a timeout.
-   The host must loop at unity gain (a host volume more than ~3 dB down hides the ping).
-
-The ping goes only to the host, not to the speaker. The round trip includes both directions of USB and the host's
-buffers; the FM-1's own share is shown apart (see LATENCY). The target for a playable vocoder is under 20 ms round
-trip on a computer; the FM-1's own share should be under 6 ms.
-
-## Timing and sequencing
-
-None in v0.1 (no sequencer, no arpeggiator, no tempo). MIDI clock in is ignored.
-
-## What is stored
-
-One record (the store, the app's own `APP_ID`), loaded in `app_init`, written on SAVE:
-
-| Field | Range | Default |
+| Interface | What | Endpoint |
 | --- | --- | --- |
-| input gain | −41 (= −∞)..+12 dB | 0 |
-| input mode | STEREO / MONO / LEFT / RIGHT | STEREO |
-| synth level | −41 (= −∞)..0 dB | −6 |
-| synth cutoff | 0..127 | 90 |
-| synth release | 0..127 | 30 |
-| octave | −2..+2 | 0 |
-| last page | METERS / LINK / LATENCY | METERS |
-| last latency result | min / mean / max in frames, count | 0 (none) |
+| 0 | audio control: input terminal 1 (line) → output terminal 2 (USB streaming); input terminal 3 (USB streaming) → output terminal 4 (speaker) | — |
+| 1 | MIDI streaming (as the kit: notes in, the update path's SysEx) | 0x01 OUT, 0x81 IN, bulk |
+| 2 | audio streaming **to the host** (the FM-1 as a microphone), alt 1 | 0x84 IN, isochronous asynchronous, 184 B |
+| 3 | audio streaming **from the host** (the FM-1 as a speaker), alt 1 | 0x04 OUT, isochronous adaptive, 184 B |
 
-Damaged or out-of-range values fall back to their defaults, field by field. A record from another app is ignored.
+- Both streams: 16-bit stereo PCM at 44.1 kHz only.
+- To the host: Felucca's proven path (`FELUCCA_UAC`, 48 kHz off). Async: each 1 ms packet carries 44 or 45 frames,
+  ±1 when its ring drifts, so the host follows the FM-1's clock.
+- From the host: new in this firmware (`FELUCCA_UAC_OUT`, `firmware/src/usb.c`), on EP4's receive side
+  (`fm1_usb_ep4_rxbuf`). Adaptive: the host sends 44.1 kHz by its own clock. The FM-1's I2S runs at ~44,117.6 Hz
+  (~400 ppm faster), so the app resamples (below). Polled every 0.5 ms in the TIMER5 ISR (the platform's USB poll).
+- **USB MIDI only (safe mode):** HOME held for 0.5 s within the first 3 s after power-on re-enumerates the FM-1 as
+  the plain MIDI device (exactly the kit's MIDI-only descriptors), until the next power-on. The way to the update
+  path if a computer does not take the audio device.
+- The AC collection lists the streaming interfaces before MIDI (Felucca's #67: macOS ≤ 15's AppleUSBAudio parser).
 
-## MIDI
+## Audio path
 
-- **In:** USB-MIDI and TRS MIDI (TRS on by default). Note on/off plays the test synth (channel omni); CC 123 / 120
-  stop all notes; other messages are ignored in v0.1.
-- **Out:** USB-MIDI: the keys as note on/off (channel 1).
-- The USB device becomes composite: MIDI (as now) + audio out to the host (the microphone, existing) + audio in from
-  the host (the speaker, new). The USB product name and the SysEx update path stay unchanged.
+- **From the host:** each packet goes into a 1024-frame ring (in the TIMER5 ISR). The audio ISR reads it through a
+  linear-interpolation resampler whose rate a PI loop steers on the ring's fill at the start of each half buffer
+  (target **256 frames**). The rate settles at the clocks' ratio; near 1:1 the interpolation is close to
+  transparent but **not bit-exact**.
+- A new stream primes to the target before it plays (fading in over 32 frames). If the ring runs dry, the last
+  frame fades out and the ring primes again. That counts as an **underrun** only if packets come back within 20 ms;
+  20 ms without packets means the host stopped (not counted). A packet that does not fit is dropped (an
+  **overrun**); empty or oversized packets count as bad.
+- **To the speaker and headphones:** the stream × the MASTER pot (read by the app, as in Percolator), saturated.
+- **Back to the host:** the same stream at **unity, before MASTER** (`uac_tap`), so the computer gets back what it
+  sent (resampled to the FM-1's clock and back by the host).
+- **Latency inside the FM-1** (expected, not yet measured on hardware):
+  - the ring: about 3 to 6 ms (the target 256 frames at a half's start, 128 taken at once);
+  - the output: up to one more 2.9 ms half buffer;
+  - the path back to the host: about 3 to 6 ms in its ring.
+  
+  Tunable: `RX_TARGET` in `firmware/app/usbin.c`. 192 ran clean in the simulation with 22 frames to spare.
+- MIDI in is read and dropped. The keys light their LEDs only.
 
-## Risks
+## Screen (240 × 240, the ICE palette: dark blue)
 
-- **The update path shares the USB stack.** New descriptors or endpoints that break enumeration can make the unit
-  unreachable for a normal update over USB-MIDI. Mitigations: the descriptor change is covered by the host tests
-  (descriptor dumps, as `tests/usb_desc_v10.h` does for Felucca's layouts); the first image on hardware is checked
-  for "still updatable" before anything else; the boot guard, `fm1_install.py --stock` and the FM-1-transporter are
-  the way back.
-- **EP4 receive is unproven.** The register for EP4's receive DMA address exists (`fm1_usb.h`), but no code has
-  received isochronous data on this chip through this stack yet. If EP4 OUT does not work, another endpoint
-  number is tried. M1 settles this.
-- **USB is polled at 2 kHz** (TIMER5 ISR), not interrupt driven: two polls per 1 ms frame. Enough for one packet per
-  frame each way, but the margins get measured (packets missed show up as short or bad packets on LINK).
-- **The emulator has no USB.** In the browser emulator and in the host tests, the input is simulated (a generated
-  signal, or a WebAudio source in the emulator) and fed into the receive ring through the same function the USB
-  path uses; the real USB behaviour is only seen on hardware.
+One page, drawn lazily by rows:
 
-## Open questions
+| Row | Shows |
+| --- | --- |
+| Top bar | name, version, a state dot (dim: USB MIDI only; grey: idle; blue: streaming; warm: simulated) |
+| FROM HOST | OFF: USB MIDI ONLY / IDLE / 44.1K 16-BIT STEREO / SIMULATED 44.1K |
+| IN L, IN R | the stream's peak meters (−60..0 dBFS, a 1 s hold, red at −1 dBFS) |
+| BUFFER | the ring's fill (frames, ms), a bar with the target and the half-start fill's range |
+| DROPS | underruns, overruns (+ bad packets), at most "99999+" |
+| CLOCK · UP | the resampler's rate against 1:1 in ppm, the stream's uptime |
+| TO HOST | IDLE / OPEN / RECORDING (the host reads), its glitches (Felucca's counters) |
+| SPK L, SPK R | the speaker's peak meters (after MASTER) |
+| Footer | hints, or for 2 s what just happened |
 
-- Feedback endpoint or adaptive resampling as the default: decided by what macOS, Windows, Linux, iOS and Android
-  do with the feedback endpoint on the unit (M3).
-- Whether a phone (iOS / Android over USB-C) streams to the FM-1 as reliably as a computer.
-- The vocoder itself: the DSP algorithm (the author's, to be given at M5), the carrier synth, what the knobs
-  shape, presets, how many to store. Specified at M5 with the author, against the measured budgets.
+## Controls
 
-## Out of scope for v1
+| Control | v0.1 |
+| --- | --- |
+| EDIT | reset the counters (drops, clips, the stream back's glitches) |
+| HOME held 0.5 s in the first 3 s after power-on | USB MIDI only until power-off (above) |
+| MASTER pot | speaker / headphone level (not the stream back to the host) |
+| keys, other buttons | their LEDs light while held; nothing else |
+| encoders | nothing |
+| OCT− + OCT+ held 5 s | recovery (the platform's) |
 
-- Bluetooth audio (the radio stays off; closed stack; A2DP latency of about 150-250 ms).
-- USB host mode (plugging a USB microphone or interface into the FM-1).
-- 48 kHz or 24-bit input; resampling of the input.
-- The vocoder, effects, presets, sequencer and arpeggiator (later milestones, not v0.1).
+## Stored
+
+Nothing in v0.1.
+
+## Tests (host, emulator)
+
+- `tests/usb_desc_test.c`, this build's layout (`-DT_OUT=1`): the descriptors as a host parses them:
+  - the interfaces, the endpoints, the terminals, the format, the AC header's length;
+  - macOS ≤ 15's parser model;
+  - the update path's SysEx on EP1;
+  - the MIDI-only mode giving the kit's MIDI device byte for byte.
+- `tests/app_test.c`, through `uac_out_packet` (what usb.c calls per packet) and a simulated host (a 220 Hz sine
+  left, a 110 Hz saw right):
+  - the echo to the speaker and back at unity, MASTER;
+  - priming, gaps, stops, overruns, bad packets;
+  - a host 400 ppm slow and 500 ppm fast for 30 s without a dropout, the rate's mean within 20 ppm;
+  - the screen and its layout, HOME, `app_audio_stop`.
+- Not testable off the unit:
+  - EP4's receive side (no code has received isochronous data on this chip through this stack before);
+  - the real packet timing;
+  - what macOS / Windows / Linux make of the device;
+  - the latencies.
 
 ## Milestones
 
-- **M0, skeleton:** the three pages, every control wired (or "SOON"), the test synth from the keys and MIDI, the
-  settings record, the input path fed by a simulated source in the host tests and the emulator (meters, ring,
-  counters, a simulated latency loop). Host tests, emulator screenshots. **Done (2026-11-27):** the USB device is
-  unchanged (MIDI only), so on the unit the stream reads OFF; in the host tests the simulated host (a 110 Hz buzz,
-  a 256-frame loopback) measures a round trip of 370 frames (8.4 ms), the FM-1's ring holding ~104 frames (the
-  target 96), and a host clock 500 ppm fast reads +556 ppm after 7 s. The browser emulator starts with the
-  simulated host on (`web_sim(0)` turns it off).
-- **M1, enumeration:** the composite descriptors (MIDI + UAC IN + UAC OUT, 44.1 kHz 16-bit stereo), the alternate
-  settings, and the endpoint set up for OUT. Host tests on the descriptors. On the unit: the computer shows the
-  FM-1 as an audio output and input; the firmware update over USB-MIDI still works.
-- **M2, receive and play:** OUT packets into the ring, mixed into the output; meters, underrun/overrun counters on
-  LINK. On the unit: music from the computer plays through the speaker and headphones.
-- **M3, clock:** the feedback endpoint (and the adaptive fallback), drift on LINK. On the unit: a 30-minute stream
-  with no underruns or overruns on macOS, then other hosts.
-- **M4, latency:** the ping, the detection, the LATENCY page with real numbers; `tools/usb_loopback.py`. On the
-  unit: measured round trips written into this spec.
-- **M5, decision:** from the M2-M4 results and the budgets, specify the vocoder with the author (their DSP
-  algorithm, the carrier polysynth, controls, presets) in this file, then build it in its own milestones.
+- **v0.1 (this):** USB audio in and out, echoed. Next step: the first install (see below), then measure the round
+  trip with the Max patch, listen for dropouts over a long run, and write the results here.
+- **Then:** the vocoder: the author's DSP algorithm, the carrier polysynth, controls, presets: specified with the
+  author against what v0.1 measured.
+
+## Before the first install
+
+v0.1 has never run on an FM-1, and it changes the USB code the update path lives in.
+
+- Way back while it runs: `python3 tools/fm1_install.py --stock` (or the web installer's "Return to official V15").
+- If a computer will not take the audio device: HOME at power-on (USB MIDI only), then update over MIDI.
+- If it does not start: the boot guard sends the unit to the chip's boot mode after two failed boots, or
+  OCT− + OCT+ held 5 s while it runs; from there the FM-1-transporter (a XIAO RP2040 on the USB lines) writes the
+  flash.
 
 ## References
 
-Three earlier FM-1 firmwares by the same author sit next to this repository and serve as references for patterns
-(screens, sound, the store, MIDI, the screen reader, releases): `../solinaesque`, `../looching2026`,
-`../percolator`.
+Earlier FM-1 firmwares by the same author: `../solinaesque`, `../looching2026`, `../percolator`. Felucca (the
+platform, its USB audio input) by Leo Kuroshita, Hügelton Instruments; M-Vave-OP1.

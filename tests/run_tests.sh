@@ -9,7 +9,8 @@
 # PLATFORM (from Felucca / M-Vave-OP1, the code that decides whether a bad image can still be replaced):
 #   input        the key / button debounce and encoders of hal/fm1_input.h against a simulated scan (input_test.c)
 #   TRS MIDI     the running-status parser (midi_uart.c) and usb.c's SysEx frames (midi_uart_test.c)
-#   USB          the descriptors of this build (MIDI only: no console, no audio input) (usb_desc_test.c)
+#   USB          the descriptors (usb_desc_test.c): MIDI only (the kit's, and this build with its audio off), and
+#                this build's (Blue Vocoder: USB audio to and from the host, MIDI)
 #   update       ota.c's M-UPGRADE entry with this build's package against a fake updater and a simulated NOR
 #                (ota_test.c); the update loader installing this build over another app (ldr_test.c); the
 #                installer CLI against a simulated FM-1, including the return to official V15 (install_test.py)
@@ -42,6 +43,8 @@ run "TRS MIDI parser, USB SysEx frames" "$OUT/midi_uart_test"
 
 $CC -DT_CDC=0 -DT_UAC=0 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=1 -o "$OUT/usb_desc_test" tests/usb_desc_test.c
 run "USB descriptors: MIDI only (no console, no audio input)" "$OUT/usb_desc_test"
+$CC -DT_CDC=0 -DT_UAC=1 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=0 -DT_ASF=1 -DT_OUT=1 -o "$OUT/usb_desc_out_test" tests/usb_desc_test.c
+run "USB descriptors: this build (Blue Vocoder: audio to and from the host, MIDI; and audio off)" "$OUT/usb_desc_out_test"
 
 $CC -w -DOWN_PKG=1 -o "$OUT/ota_test" tests/ota_test.c
 run "M-UPGRADE entry (own loader)" "$OUT/ota_test" build/firmware.fwsc

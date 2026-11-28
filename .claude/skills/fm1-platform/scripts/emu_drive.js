@@ -10,27 +10,14 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const [url, out = 'build/emu_shots'] = process.argv.slice(2);
-const STEPS = [                                     // Blue Vocoder: the three pages with the simulated USB host
-  ['wait', 800],
-  ['shot', 'meters'],                                 // METERS: the simulated stream on IN / OUT
-  ['knob', 'KNOB 2', 6],                              // the test synth up to -6 dB
-  ['key', 'z', 900],                                  // F3 held: SYNTH meter, key LED
-  ['shot', 'meters-synth'],
-  ['knob', 'SELECT', 1],
+const STEPS = [                                     // Blue Vocoder v0.1: the echo page with the simulated USB host
   ['wait', 1500],
-  ['shot', 'link'],                                   // LINK: SIMULATED, the ring, packets / s
-  ['knob', 'SELECT', 1],
-  ['button', 'PLAY', 200],                            // one ping through the simulated loopback
-  ['wait', 800],
-  ['shot', 'latency'],
-  ['button', 'PLAY', 1400],                           // held: repeating pings
-  ['wait', 1600],
-  ['shot', 'latency-repeat'],
-  ['button', 'PLAY', 200],                            // repeating off
-  ['button', 'FX', 200],                              // SOON
-  ['shot', 'soon'],
-  ['button', 'HOME', 200],
-  ['shot', 'home'],
+  ['shot', 'streaming'],                              // FROM HOST: SIMULATED, the meters, the buffer, the clock
+  ['button', 'EDIT', 200],                            // the counters to zero
+  ['wait', 400],
+  ['shot', 'reset'],
+  ['wait', 4000],
+  ['shot', 'later'],                                  // the uptime, the buffer holding its target
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

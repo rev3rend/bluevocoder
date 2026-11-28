@@ -4,6 +4,8 @@
  *   -DT_CDC=0/1 (FELUCCA_CDC)  -DT_UAC=0/1 (FELUCCA_UAC)  -DT_LAYOUT=0..3 (FELUCCA_USB_LAYOUT)
  *   -DT_ON=0/1 (usb_cdc_on: the console presented or not)  -DT_48K=0/1 (FELUCCA_UAC_48K, default 1)
  *   -DT_ASF=0/1 (FELUCCA_UAC_AS_FIRST, default 1: the audio streaming interface first in the AC collection)
+ *   -DT_OUT=0/1 (FELUCCA_UAC_OUT, Blue Vocoder: the host's audio to the FM-1, a second audio streaming interface
+ *   with EP 0x04 OUT; needs T_UAC=1 T_48K=0 T_CDC=0; and usb_uac_switch(0): the plain MIDI device, 1.0's bytes)
  * The device and configuration descriptors come from get_desc(), as GET_DESCRIPTOR sends them, and are
  * parsed as a host does: lengths and wTotalLength, bNumInterfaces, interface numbers 0..n-1 in order, the
  * endpoints of each setting and their addresses (EP1 MIDI, EP2 / EP3 CDC, EP4 audio, each once), the IADs
@@ -41,11 +43,19 @@
 #define T_DISK 0
 #endif
 #define FELUCCA_DISK T_DISK                              /* (M-Vave-OP1: MENU > USB DISK's device besides) */
+#ifndef T_OUT
+#define T_OUT 0
+#endif
+#define FELUCCA_UAC_OUT T_OUT
 static void fm1_delay_ms(uint32_t ms) { (void)ms; }
 #pragma GCC diagnostic ignored "-Wint-to-pointer-cast"   /* SIE register macros (never touched here) */
 #include "../firmware/src/usb.c"
 #include "usb_desc_v10.h"
 static uint32_t ota_now_ms(void) { return 0; }
+#if T_OUT
+static uint32_t out_pkts;
+static void uac_out_packet(const int16_t *lr, uint32_t frames) { (void)lr; (void)frames; out_pkts++; }   /* (the app's) */
+#endif
 static void ota_idle(void) {}
 
 static int fails;
@@ -61,7 +71,7 @@ static uint32_t le16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
 #define CDC_SHOWN (T_CDC && T_ON)
 #define AUDIO_48K (T_UAC && T_48K)
 #define AS_FIRST (T_UAC && T_ASF)
-#define BCD_EXPECT (0x300u + 0x10 * (T_UAC + AUDIO_48K) + 0x08 * AS_FIRST + (CDC_SHOWN ? 1 + 2 * T_LAYOUT : 0))
+#define BCD_EXPECT (0x300u + 0x10 * (T_UAC + AUDIO_48K) + 0x08 * AS_FIRST + 0x40 * T_OUT + (CDC_SHOWN ? 1 + 2 * T_LAYOUT : 0))
 
 /* AppleUSBAudio-273.4.1 AUAConfigurationDictionary::parseConfigurationDescriptor (the kernel USB audio driver of
  * macOS up to 15), reduced to its walk of the AC collection: the list of baInterfaceNr is walked with the count
@@ -167,7 +177,7 @@ int main(void)
     int cm_ok = !CDC_SHOWN, coll_ok = 0;
     int cur_if = -1, cur_neps = 0, got = 0, iad_next = -1, iad_cls = 0, iad_sub = 0;
     uint8_t if_class[16], if_sub[16], in_iad[16], seen[16], coll[4], ncoll = 0, eps[16];
-    int aud_if = -1, midi_if = -1, as_if = -1, comm_if = -1, data_if = -1;
+    int aud_if = -1, midi_if = -1, as_if = -1, as_out_if = -1, comm_if = -1, data_if = -1;
     char name[128];
 
     memset(if_class, 0, sizeof if_class);
@@ -247,8 +257,12 @@ int main(void)
                 aud_if = d[2];
             if (d[5] == 1 && d[6] == 3)
                 midi_if = d[2];
-            if (d[5] == 1 && d[6] == 2)
-                as_if = d[2];
+            if (d[5] == 1 && d[6] == 2) {              /* the first: the input (to the host); a second: the output */
+                if (as_if < 0 || as_if == d[2])
+                    as_if = d[2];
+                else
+                    as_out_if = d[2];
+            }
             if (d[5] == 2 && d[6] == 2)
                 comm_if = d[2];
             if (d[5] == 10)
@@ -264,6 +278,8 @@ int main(void)
             if ((d[2] == 0x01 || d[2] == 0x81) && !(d[3] == 2 && cur_if == midi_if))
                 eps_ok = 0;
             if (d[2] == 0x84 && !(d[3] == 5 && cur_if == as_if))
+                eps_ok = 0;
+            if (d[2] == 0x04 && !(T_OUT && d[3] == 0x09 && cur_if == as_out_if))   /* isochronous adaptive */
                 eps_ok = 0;
             if (d[2] == 0x82 && !(d[3] == 3 && cur_if == comm_if))
                 eps_ok = 0;
@@ -287,18 +303,20 @@ int main(void)
     }
     if (cur_if >= 0 && got != cur_neps)
         eps_ok = 0;
-    if (AS_FIRST)                                      /* 1.5.1 (#67): audio streaming, then MIDI */
+    if (T_OUT)                                         /* the input, the output, MIDI last */
+        coll_ok = ncoll == 3 && coll[0] == as_if && coll[1] == as_out_if && coll[2] == midi_if;
+    else if (AS_FIRST)                                 /* 1.5.1 (#67): audio streaming, then MIDI */
         coll_ok = ncoll == 2 && coll[0] == as_if && coll[1] == midi_if;
     else
         coll_ok = ncoll == 1 + T_UAC && coll[0] == midi_if && (!T_UAC || coll[1] == as_if);
 
     check("descriptor lengths add up to wTotalLength", lens_ok && off == n);
     snprintf(name, sizeof name, "bNumInterfaces %u = the interfaces, numbered 0..n-1 in order", (unsigned)c[4]);
-    check(name, order_ok && c[4] == nif && nif == 2u + T_UAC + 2u * CDC_SHOWN);
+    check(name, order_ok && c[4] == nif && nif == 2u + T_UAC + T_OUT + 2u * CDC_SHOWN);
     check("each setting has bNumEndpoints endpoints, each on its interface", eps_ok);
-    snprintf(name, sizeof name, "endpoint addresses unique (%u: MIDI 01 81%s%s)", (unsigned)eps_n,
-             CDC_SHOWN ? ", CDC 82 03 83" : "", T_UAC ? ", audio 84" : "");
-    check(name, dup_ok && eps_n == 2u + 3u * CDC_SHOWN + T_UAC);
+    snprintf(name, sizeof name, "endpoint addresses unique (%u: MIDI 01 81%s%s%s)", (unsigned)eps_n,
+             CDC_SHOWN ? ", CDC 82 03 83" : "", T_UAC ? ", audio 84" : "", T_OUT ? " 04" : "");
+    check(name, dup_ok && eps_n == 2u + 3u * CDC_SHOWN + T_UAC + T_OUT);
     if (CDC_SHOWN) {
         snprintf(name, sizeof name, "IADs: audio IF %d-%d, CDC IF %d-%d, before their first interface", aud_if,
                  aud_if + 1 + T_UAC, comm_if, comm_if + 1);
@@ -310,8 +328,10 @@ int main(void)
     } else {
         check("no IAD, audio from IF 0", niad == 0 && aud_if == 0);
     }
-    check("audio function: AC, MIDI, AS in a row", midi_if == aud_if + 1 && (!T_UAC || as_if == aud_if + 2));
-    check(AS_FIRST ? "AC header 1.00, collection = the audio streaming, then the MIDI interface"
+    check("audio function: AC, MIDI, AS in a row", midi_if == aud_if + 1 && (!T_UAC || as_if == aud_if + 2) &&
+                                                       (!T_OUT || as_out_if == aud_if + 3));
+    check(T_OUT ? "AC header 1.00, collection = the input, the output, then the MIDI interface" :
+          AS_FIRST ? "AC header 1.00, collection = the audio streaming, then the MIDI interface"
                    : "AC header 1.00, collection = the MIDI (and audio streaming) interfaces", ac_ok && coll_ok);
     if (T_UAC)                                         /* #67: macOS 10.14 .. 15 (kernel AppleUSBAudio) */
         check(AS_FIRST ? "AppleUSBAudio (macOS <= 15) parser model reaches the audio streaming interface"
@@ -319,17 +339,20 @@ int main(void)
               aua_parses_as(c, n) == AS_FIRST);
     check("UAC_AS_IF (SET_INTERFACE / GET_INTERFACE) = the audio streaming interface",
           !T_UAC || (int)UAC_AS_IF == as_if);
+#if T_OUT
+    check("UAC_OUT_IF (SET_INTERFACE / GET_INTERFACE) = the output's streaming interface", (int)UAC_OUT_IF == as_out_if);
+#endif
     check("CDC union and call management name the data interface", union_ok && cm_ok &&
           (!CDC_SHOWN || (data_if == comm_if + 1 && if_class[data_if] == 10)));
 
     /* ---- the released bytes ---- */
-    if (CDC_SHOWN && T_LAYOUT == 0)
+    if (CDC_SHOWN && T_LAYOUT == 0 && !T_OUT)
         check(AS_FIRST    ? "layout 0 = Felucca 1.0 + the 48 kHz rate (if built) + the AC collection order, nothing else"
               : AUDIO_48K ? "layout 0 = Felucca 1.0 + the 48 kHz rate (format, EP 0x84 size, bcdDevice), nothing else"
                           : "layout 0 = Felucca 1.0 byte for byte",
               T_UAC ? same_as(dev, c, n, V10_CDC_DEV, V10_CDC_CFG, sizeof V10_CDC_CFG)
                     : same_as(dev, c, n, V10_CDC_NOUAC_DEV, V10_CDC_NOUAC_CFG, sizeof V10_CDC_NOUAC_CFG));
-    if (!CDC_SHOWN)
+    if (!CDC_SHOWN && !T_OUT)
         check(AS_FIRST    ? "without the console = 1.0's FELUCCA_CDC=0 build + 48 kHz (if built) + the AC order"
               : AUDIO_48K ? "without the console = 1.0's FELUCCA_CDC=0 build + the 48 kHz rate, nothing else"
                           : "without the console = a FELUCCA_CDC=0 build of 1.0 byte for byte",
@@ -355,6 +378,59 @@ int main(void)
                               : rates == 1 && r0 == 44100 && maxp == 184);
     }
 
+#if T_OUT
+    /* ---- the output (Blue Vocoder): its terminals, its format, its endpoint; the AC header's wTotalLength ---- */
+    {
+        uint32_t ac_len = 0, ac_total = 0, it3 = 0, ot4 = 0, gen3 = 0, fmt = 0, ep = 0, cur = 0, alt = 0, inac = 0;
+        for (off = 0; off < n; off += c[off]) {
+            const uint8_t *d = c + off;
+            if (d[1] == 4) {
+                inac = d[5] == 1 && d[6] == 1;
+                cur = d[2];
+                alt = d[3];
+            }
+            if (inac && d[1] == 0x24) {
+                ac_len += d[0];
+                if (d[2] == 1)
+                    ac_total = le16(d + 5);
+                if (d[2] == 2 && d[3] == 3)          /* input terminal 3: USB streaming, 2 channels L R */
+                    it3 = d[0] == 12 && le16(d + 4) == 0x0101 && d[7] == 2 && le16(d + 8) == 0x0003;
+                if (d[2] == 3 && d[3] == 4)          /* output terminal 4: a speaker, from terminal 3 */
+                    ot4 = d[0] == 9 && le16(d + 4) == 0x0301 && d[7] == 3;
+            }
+            if ((int)cur == as_out_if && alt == 1) {
+                if (d[1] == 0x24 && d[2] == 1)       /* AS general: terminal 3, PCM */
+                    gen3 = d[0] == 7 && d[3] == 3 && le16(d + 5) == 1;
+                if (d[1] == 0x24 && d[2] == 2)       /* type I: 2 ch, 2 bytes, 16 bits, 44100 only */
+                    fmt = d[0] == 11 && d[3] == 1 && d[4] == 2 && d[5] == 2 && d[6] == 16 && d[7] == 1 &&
+                          (d[8] | d[9] << 8 | (uint32_t)d[10] << 16) == 44100u;
+                if (d[1] == 5)                       /* 0x04 OUT, isochronous adaptive, 184 B (46 frames), 1 ms */
+                    ep = d[2] == 0x04 && d[3] == 0x09 && le16(d + 4) == 184u && d[6] == 1;
+            }
+        }
+        check("output: input terminal 3 (USB streaming, 2 ch) -> output terminal 4 (speaker)", it3 && ot4);
+        check("output: AS general names terminal 3, PCM; type I 2 ch 16 bit 44100 only", gen3 && fmt);
+        check("output: EP 0x04 OUT isochronous adaptive, 184 B, every 1 ms", ep);
+        snprintf(name, sizeof name, "AC header wTotalLength %u = its class-specific descriptors (%u)",
+                 (unsigned)ac_total, (unsigned)ac_len);
+        check(name, ac_total == ac_len);
+    }
+    /* ---- usb_uac_switch(0): the plain MIDI device, 1.0's MIDI build byte for byte; then the audio device again ---- */
+    {
+        const uint8_t *dd, *cd;
+        uint16_t dl, cl;
+        int ok;
+        usb_uac_on = 0;
+        ok = get_desc(0x0100, &dd, &dl) && get_desc(0x0200, &cd, &cl) && dl == sizeof V10_MIDI_DEV &&
+             !memcmp(dd, V10_MIDI_DEV, dl) && cl == sizeof V10_MIDI_CFG && !memcmp(cd, V10_MIDI_CFG, cl);
+        check("audio off (HOME at power-on): the plain MIDI device, 1.0's bytes", ok);
+        ok = get_desc(0x0301, &dd, &dl) && get_desc(0x0302, &dd, &dl);
+        check("audio off: the strings as before (\"Felucca\": the installers find it)", ok && dd[2] == 'F');
+        usb_uac_on = 1;
+        ok = get_desc(0x0200, &cd, &cl) && cl == n && !memcmp(cd, c, n);
+        check("audio on again: the audio device's descriptors", ok);
+    }
+#endif
     /* ---- macOS: the IOUSBHostDevice personalities (macOS 27.2 kext Info.plists; -1 = "*") ---- */
     {
         static const struct { const char *drv; int cls, sub, proto; } P[] = {

@@ -35,7 +35,8 @@ ok(render(50) === 0, "silent with nothing held");
 
 ex.web_keys(1);
 const p = render(100);
-ok(p > 0.05 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);
+if (!sim) ok(p > 0.05 && p <= 0.5, `a key sounds (peak ${p.toFixed(3)})`);   // (Blue Vocoder v0.1: no key sound)
+else ok(p === 0, "a key: no sound of its own (Blue Vocoder v0.1: the USB echo only)");
 ok(leds()[14] === 1, "a key lights its LED");
 ex.web_keys(0);
 render(20);
@@ -49,10 +50,11 @@ ex.web_buttons(0);
 const draws = ex.web_screen_draws();
 ex.web_enc(3, 2);                            // KNOB 1
 render(20);
-ok(ex.web_screen_draws() > draws, "a knob turned redraws");
+if (!sim) ok(ex.web_screen_draws() > draws, "a knob turned redraws");   // (Blue Vocoder v0.1 has no knobs)
 
 ex.web_midi(0x90, 69, 100);
-ok(render(50) > 0.05, "MIDI note-on sounds");
+if (!sim) ok(render(50) > 0.05, "MIDI note-on sounds");
+else ok(render(50) === 0, "MIDI note-on: taken, no sound (Blue Vocoder v0.1)");
 ex.web_midi(0x80, 69, 0);
 render(10);
 ok(render(20) === 0, "MIDI note-off: silent");
@@ -60,7 +62,7 @@ ok(render(20) === 0, "MIDI note-off: silent");
 if (sim) {
   ex.web_keys(0);
   sim(1);
-  ok(render(200) > 0.01, "the simulated USB host: its stream heard");
+  ok(render(200) > 0.01, "the simulated USB host: its stream heard (the echo)");
   sim(0);
   render(20);
 }

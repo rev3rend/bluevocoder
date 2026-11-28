@@ -76,6 +76,10 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
     if (p & FM1_AUDIO_HALF) {
         uint32_t half = fm1_audio_free_half(), b, us;
         int32_t *o = &abuf[half * HALF_WORDS];
+#if FELUCCA_UAC
+        uac_render_start();                             /* the USB audio input's ring: primed / measured per half;
+                                                         * the app feeds it per block (uac_tap: Blue Vocoder's echo) */
+#endif
         for (b = 0; b < HALF_FRAMES; b += CTL)
             audio_block(o + 2u * b, CTL);
         if (aud_mute | aud_muted)

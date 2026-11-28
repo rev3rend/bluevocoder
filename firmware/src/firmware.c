@@ -19,8 +19,12 @@
 #ifndef FELUCCA_UART
 #define FELUCCA_UART 1           /* TRS MIDI IN on UART1 / PH8 */
 #endif
-#define FELUCCA_CDC 0            /* (Felucca's serial console and USB audio input need its app; not in the kit) */
-#define FELUCCA_UAC 0
+#define FELUCCA_CDC 0            /* (Felucca's serial console needs its app; not in the kit) */
+/* Blue Vocoder: USB audio both ways (usb.c): to the host (the input, Felucca's, 44.1 kHz only) and from it (the
+ * output, FELUCCA_UAC_OUT); the app echoes what comes in to the speaker and back to the host */
+#define FELUCCA_UAC 1
+#define FELUCCA_UAC_48K 0
+#define FELUCCA_UAC_OUT 1
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "FM-1_900"    /* package identity (build.py: the .fwsc marker string); the installers check it */
 #endif
