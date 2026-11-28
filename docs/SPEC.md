@@ -173,7 +173,7 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
 The test saw becomes a Jupiter-style synth; the vocoder (v0.2) is unchanged and its noise stays in the vocoder (so
 a user-supplied carrier later gets it too); a tight stereo reverb after the vocoder.
 
-**Voices:** 8, each two oscillators → a 2-pole non-resonant low-pass → an amplifier. Played by the keys (OCT− / OCT+)
+**Voices:** 6 (8 at first: with the vocoder above 80 % CPU and audible, 2026-11-28), each two oscillators → a 2-pole non-resonant low-pass → an amplifier. Played by the keys (OCT− / OCT+)
 and MIDI notes in; the oldest voice is taken when all 8 sound. Float on the FPU.
 
 **Oscillators** (both alike): WAVE crossfades the saw side into the pulse side; SHAPE is the saw's symmetry (0 a
@@ -222,7 +222,7 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | ARP | MODE | RATE | OCTAVES | GATE |
 | REVERB | MIX | SIZE | DAMP | — |
 | MIX | SYNTH (dry) | VOCODER | VOICE (dry modulator) | — |
-| GLOBAL | OUTPUT: INTERNAL / USB / BOTH | — | — | — |
+| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | — | — |
 
 SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
 second press to GLOBAL, ARP held to ARP.
@@ -247,6 +247,11 @@ every setting (one record, loaded at power-on; SAVED / SAVE FAILED shown); HOME 
 v0.1). The vocoder's page keeps the bands, the meters and the status; the others show their four values with bars.
 
 **Output routing** (GLOBAL): INTERNAL (the speaker / headphones only), USB (the stream to the host only), BOTH.
+
+**Input** (GLOBAL, added 2026-11-28, above OUTPUT): INTERNAL (default): the carrier is the synth, the modulator (and
+PROGRAM) the USB input's L + R / 2. EXTERNAL: the carrier is USB input channel 2 (right), the modulator and PROGRAM
+channel 1 (left) alone; the synth is off (its notes end, it costs nothing, the keys do nothing; the status row shows
+EXT); MIX's CARRIER is then the dry external carrier, and the vocoder's noise follows it. Stored with the settings.
 
 **CPU:** 8 voices of two oscillators and a filter is about the vocoder's work again: a full chord may peak at
 ~70..80 % with the vocoder, USB and the reverb; voices cost only while sounding. Measured in the emulator first,

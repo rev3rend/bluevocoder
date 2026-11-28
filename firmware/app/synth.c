@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The carrier synth (docs/SPEC.md "v0.3"): 8 voices, each two oscillators -> a 2-pole non-resonant low-pass -> an
+/* The carrier synth (docs/SPEC.md "v0.3"): 6 voices, each two oscillators -> a 2-pole non-resonant low-pass -> an
  * amplifier; one ADSR setting (a running envelope per voice), one LFO. The notes come from the keys (the octave at the
- * press), MIDI notes in (any channel), hold and the arpeggiator (seq.c); the oldest voice is taken when all 8 sound.
+ * press), MIDI notes in (any channel), hold and the arpeggiator (seq.c); the oldest voice is taken when all 6 sound.
  *
  *   oscillator  one band-limited pulse u (PolyBLEP at both edges), high for the first w of the cycle, w = 1 - SHAPE
  *               (kept within 2 .. 98 %). The pulse side is -u (high for SHAPE of the cycle: SHAPE is the width); the
@@ -20,7 +20,7 @@
  *               the LFO 0 .. 1)
  * Float on the FPU (FM1_FPU on everything an ISR runs here). The parameters come from prm[] (params.c), mapped here,
  * once a block. */
-#define NV 8u
+#define NV 6u                    /* (8 overran the render with the vocoder: above 80 % CPU, 2026-11-28) */
 #define NOTE_KEY0 53u            /* note key 0 is F3 (hal/fm1_input.h fm1_in.notes) */
 #define VLEVEL 0.25f             /* a voice's level into the vocoder (the v0.2 saw's: -12 dB) */
 #define SY_FS 44100.0f
@@ -200,6 +200,8 @@ static __attribute__((noinline)) void syn_stop(void)
     for (i = 0; i < 4u; i++)
         syn.midiset[i] = syn.keyset[i] = arp.latched[i] = 0;
     syn.keys = fm1_in.notes;                     /* a key still held plays again only when pressed again */
+    syn.sounding = 0;                            /* (the screen, the LEDs: syn_block may not run, INPUT EXTERNAL) */
+    syn.lit = 0;
 }
 
 /* the notes: keys, MIDI, hold, the arp -> the voices' gates, MIDI out */

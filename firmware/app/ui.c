@@ -246,8 +246,8 @@ static void draw_foot(uint32_t a)
 static uint32_t sig_status(uint32_t a)
 {
     (void)a;
-    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, vc.freeze), arp.hold), arp.on), syn.sounding),
-                   prm[P_OCT]);
+    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, vc.freeze), arp.hold), arp.on), syn.sounding),
+                           prm[P_OCT]), prm[P_INPUT]);
 }
 
 static void chip(int32_t x, int32_t w, const char *s, int on)
@@ -267,7 +267,10 @@ static void draw_status(uint32_t a)              /* FREEZE, HOLD, ARP, the voice
     chip(4, 54, "FREEZE", vc.freeze);
     chip(62, 42, "HOLD", arp.hold);
     chip(108, 36, "ARP", arp.on);
-    cat(unum(cat(b, "V "), syn.sounding), "/8");
+    if (prm[P_INPUT])                            /* EXTERNAL: no synth, the carrier from USB */
+        str_cpy(b, "EXT", sizeof b);
+    else
+        cat(unum(cat(b, "V "), syn.sounding), "/6");
     cv_text_in(146, CAP_IN(S, 19), 44, &AF_S, b, syn.sounding ? T_TEXT : T_DIM, T_BG);
     snum(cat(b, "OCT "), (int32_t)prm[P_OCT] - 3);
     cv_text_in(190, CAP_IN(S, 19), 46, &AF_S, b, T_TEXT, T_BG);

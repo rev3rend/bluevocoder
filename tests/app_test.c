@@ -446,16 +446,16 @@ static void synth(void)
     plain_synth();
     render_car(FS / CTL * CTL);
 
-    /* 8 voices, the oldest taken */
-    fm1_in.notes = (1u << 9) - 1u;
+    /* 6 voices, the oldest taken */
+    fm1_in.notes = (1u << 7) - 1u;
     render_car(CTL);
     {
         int has0 = 0, has8 = 0;
         for (i = 0; i < NV; i++) {
             has0 |= (syn.v[i].stage == VS_ATK || syn.v[i].stage == VS_DEC) && syn.v[i].note == NOTE_KEY0;
-            has8 |= syn.v[i].stage != VS_IDLE && syn.v[i].note == NOTE_KEY0 + 8u;
+            has8 |= syn.v[i].stage != VS_IDLE && syn.v[i].note == NOTE_KEY0 + 6u;
         }
-        check("9 keys: 8 voices, the newest sounds, the oldest taken", voices_gated() == 8u && has8 && !has0);
+        check("7 keys: 6 voices, the newest sounds, the oldest taken", voices_gated() == 6u && has8 && !has0);
     }
     fm1_in.notes = 0;
     render_car(FS / CTL * CTL);
@@ -665,9 +665,62 @@ static void output(void)
     check("the names: CARRIER, VOCODER, PROGRAM", !strcmp(PRM[P_LSYN].name, "CARRIER") &&
           !strcmp(PRM[P_LVOC].name, "VOCODER") && !strcmp(PRM[P_LMOD].name, "PROGRAM"));
     check("the dry voice goes through the reverb: a tail after it stops", peak(buf, 4096, 2) > 20 && rx.fade == 0);
+    /* INPUT EXTERNAL: the carrier from USB channel 2, the modulator (and PROGRAM) from channel 1 alone; the synth off */
     sim.on = 0;
     prm_defaults();
+    prm[P_RVMIX] = 0;
     run(4u * FS);
+    check("INPUT: INTERNAL by default, on the GLOBAL page above OUTPUT", prm[P_INPUT] == 0u &&
+          PAGE_KNOB[PG_GLO][0] == P_INPUT && PAGE_KNOB[PG_GLO][1] == P_OUT);
+    fm1_in.notes = 1u;                           /* a synth note: it ends when EXTERNAL is chosen */
+    run(8192);
+    prm[P_INPUT] = 1;
+    {   /* a host: channel 1 a 300 Hz square-ish voice (its bands), channel 2 a 110 Hz buzz (the carrier) */
+        int16_t p[2u * CTL];
+        uint32_t b2, k, ph = 0;
+        int32_t cmax = 0;
+        for (b2 = 0; b2 < FS / CTL; b2++) {
+            for (k = 0; k < CTL; k++, ph++) {
+                p[2u * k] = (int16_t)(((ph / 74u) & 1u) ? 8000 : -8000);
+                p[2u * k + 1u] = (int16_t)((int32_t)(ph % 401u) * 40 - 8000);
+            }
+            uac_out_packet(p, CTL);
+            host_render(buf, CTL);
+            cmax = snd.car_pk > cmax ? snd.car_pk : cmax;
+        }
+        check("EXTERNAL: the synth off (its voices ended), the carrier USB channel 2 (peak ~8000)", syn.sounding == 0 &&
+              cmax > 7500 && cmax < 8500);
+        host_render(buf, 4096);              /* (the ring's leftovers: the last packets) */
+        for (b2 = 0; b2 < 64u; b2++) {
+            for (k = 0; k < CTL; k++, ph++) {
+                p[2u * k] = (int16_t)(((ph / 74u) & 1u) ? 8000 : -8000);
+                p[2u * k + 1u] = (int16_t)((int32_t)(ph % 401u) * 40 - 8000);
+            }
+            uac_out_packet(p, CTL);
+            host_render(buf + 2u * CTL * (b2 % 32u), CTL);
+        }
+        check("EXTERNAL: USB channel 2 vocoded by channel 1 (sound, no key held)", peak(buf, 1024, 2) > 1000);
+        prm[P_LVOC] = 0;
+        prm[P_LMOD] = 100;
+        for (b2 = 0; b2 < 64u; b2++) {          /* PROGRAM: channel 1 only (channel 2 at full scale must not show) */
+            for (k = 0; k < CTL; k++)
+                p[2u * k] = 3000, p[2u * k + 1u] = 30000;
+            uac_out_packet(p, CTL);
+            host_render(buf + 2u * CTL * (b2 % 32u), CTL);
+        }
+        check("EXTERNAL: PROGRAM is channel 1 alone (3000, not (3000 + 30000) / 2)", abs(buf[2u * 1000u] - 3000) < 30);
+        prm[P_INPUT] = 0;
+        for (b2 = 0; b2 < 64u; b2++) {
+            for (k = 0; k < CTL; k++)
+                p[2u * k] = 3000, p[2u * k + 1u] = 30000;
+            uac_out_packet(p, CTL);
+            host_render(buf + 2u * CTL * (b2 % 32u), CTL);
+        }
+        check("INTERNAL: PROGRAM is L + R / 2 again (16500)", abs(buf[2u * 1000u] - 16500) < 100);
+    }
+    fm1_in.notes = 0;
+    prm_defaults();
+    run(FS / 2u);
     fm1_in.notes = 1u;
     run(8192);
     app_audio_stop();
@@ -827,7 +880,7 @@ static void panel_pages(void)
     rx.streaming = 1;
     vc.freeze = 1;
     arp.hold = arp.on = 1;
-    syn.sounding = 8;
+    syn.sounding = 6;
     audio_cpu_q8 = 255;
     snd.voc_q8 = 255;
     host_clipped = 0;

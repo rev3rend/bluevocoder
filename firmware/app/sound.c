@@ -54,16 +54,24 @@ static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5
     return z < 0.0f ? -y : y;
 }
 
-/* the modulator to float, the vocoder (snd.car is the carrier), the reverb, the output back to Q15 (into echo) */
+/* the modulator (and, INPUT EXTERNAL, the carrier) to float, the vocoder (snd.car the carrier), the mix, the reverb,
+ * the output back to Q15 (into echo). INPUT INTERNAL: the carrier is the synth (already in snd.car), the modulator the
+ * USB input's L + R / 2. EXTERNAL: the carrier is USB channel 2 (right), the modulator channel 1 (left) alone */
 static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
 {
     float mod[CTL], ol[CTL], or_[CTL];
     uint32_t i, knee = 0;
     float cpk = 0.0f;
+    int ext = prm[P_INPUT] != 0u;
     for (i = 0; i < n; i++) {
-        float a = snd.car[i] < 0.0f ? -snd.car[i] : snd.car[i];
+        float a;
+        if (ext) {
+            mod[i] = (float)snd.in[2u * i] * (1.0f / 32768.0f);
+            snd.car[i] = (float)snd.in[2u * i + 1u] * (1.0f / 32768.0f);
+        } else
+            mod[i] = (float)(snd.in[2u * i] + snd.in[2u * i + 1u]) * (0.5f / 32768.0f);   /* L + R summed */
+        a = snd.car[i] < 0.0f ? -snd.car[i] : snd.car[i];
         cpk = a > cpk ? a : cpk;
-        mod[i] = (float)(snd.in[2u * i] + snd.in[2u * i + 1u]) * (0.5f / 32768.0f);   /* L + R summed */
     }
     snd.car_pk = cpk >= 1.0f ? 32767 : (int32_t)(cpk * 32767.0f);
     vc_process(snd.car, mod, ol, or_, n);
@@ -114,7 +122,10 @@ static void snd_block(int32_t *out, uint32_t n)
     } else
         rx_block(snd.in, n, 0);
     snd.blocks++;
-    syn_block(snd.car, n);
+    if (prm[P_INPUT] == 0u)                      /* INTERNAL: the synth; EXTERNAL: snd_vocode takes USB channel 2 */
+        syn_block(snd.car, n);
+    else if (syn.sounding || syn.keys != fm1_in.notes)
+        syn_stop();                              /* (the synth's notes end; it costs nothing while EXTERNAL) */
 #if FM1_HOST
     knee = snd_vocode(n);
 #else
@@ -132,7 +143,7 @@ static void snd_block(int32_t *out, uint32_t n)
     if (prm[P_OUT] == OUT_USB)                   /* the routing: the speaker gets nothing (MASTER to 0) */
         master = 0;
     for (i = 0; i < n; i++) {
-        int32_t m = (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = snd.car_pk;
+        int32_t m = prm[P_INPUT] ? snd.in[2u * i] : (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = snd.car_pk;
         int32_t el = snd.echo[2u * i], er = snd.echo[2u * i + 1u], e = IABS(el) > IABS(er) ? IABS(el) : IABS(er);
         out[2u * i] = sat16(el * master >> 8);
         out[2u * i + 1u] = sat16(er * master >> 8);

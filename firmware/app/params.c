@@ -17,6 +17,7 @@ enum {
     P_TEMPO,                                     /* the arp's internal tempo, BPM */
     P_OCT,                                       /* the keys' octave, 0..6 = -3..+3 */
     P_LSYN, P_LVOC, P_LMOD,                      /* the mix: CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator) */
+    P_INPUT,                                     /* the carrier: INTERNAL (the synth) / EXTERNAL (USB channel 2) */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT };   /* how a value is shown */
@@ -32,6 +33,7 @@ static const char *const LSHAPE_N[6] = {"SINE", "SAW UP", "SAW DOWN", "TRIANGLE"
 static const char *const ARPM_N[5] = {"UP", "DOWN", "UP-DOWN", "RANDOM", "PLAYED"};
 static const char *const ARPR_N[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
 static const char *const OUT_N[3] = {"INTERNAL", "USB", "BOTH"};
+static const char *const IN_N[2] = {"INTERNAL", "EXTERNAL"};
 static const char *const ARPO_N[4] = {"1", "2", "3", "4"};
 
 static const prm_t PRM[NPRM] = {
@@ -56,6 +58,7 @@ static const prm_t PRM[NPRM] = {
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
     [P_LSYN] = {"CARRIER", 0, 100, 0, F_PCT, 0}, [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
     [P_LMOD] = {"PROGRAM", 0, 100, 0, F_PCT, 0},
+    [P_INPUT] = {"INPUT", 0, 1, 0, F_ENUM, IN_N},
 };
 
 #define NONE 0xFFu
@@ -65,7 +68,7 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RES, P_GAIN, P_NOISE, P_SPREAD},   {P_W1, P_S1, P_MIX, NONE},       {P_W2, P_S2, P_COARSE, P_FINE},
     {P_CUT, P_KEYT, P_FENV, P_FLFO},      {P_ATK, P_DEC, P_SUS, P_REL},    {P_LRATE, P_LSHAPE, P_VIB, P_VCA},
     {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
-    {P_OUT, NONE, NONE, NONE}};
+    {P_INPUT, P_OUT, NONE, NONE}};
 
 static volatile uint8_t prm[NPRM];
 
