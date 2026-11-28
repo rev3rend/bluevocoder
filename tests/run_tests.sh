@@ -17,8 +17,10 @@
 #   store        store.c's records on a simulated NOR: A/B, CRC, a save cut at any byte, another app's (store_test.c)
 #   ISR budget   the audio and scan ISRs' loop cost in the pi32v2 disassembly, +10 % (target_budget.py)
 # APP (firmware/app/; change these with the app):
-#   app          the app on the host platform: screens, layout lint, LEDs, its record in flash, sound, MIDI
+#   app          the app on the host platform: the USB input, the synth, the vocoder in the app, the screen
 #                (app_test.c; build/shots/)
+#   vocoder      vocoder.c against the author's gen~ export (vocoder_test.c, vocoder_ref.h from
+#                tools/gen_vocoder_ref.sh), and what a comparison cannot see
 # WEB:
 #   installer    fm1pkg.js / fm1ota.js against Python and a simulated FM-1, the page assembled (web/test_web.mjs)
 #   emulator     the app to WebAssembly (web/emu/build.sh) and driven without a browser (web/emu/emu_test.mjs)
@@ -65,7 +67,10 @@ run "ISR budget: target cost of the audio and scan ISRs (pi32v2 disassembly)" py
 # ---------------------------------------------------------------- app
 # shellcheck disable=SC2086
 $CC $APP_FLAGS -o "$OUT/app_test" tests/app_test.c -lm
-run "app: screens, layout, LEDs, its record in flash, sound, MIDI (build/shots/)" "$OUT/app_test"
+run "app: the USB input, the synth, the vocoder in the app, the screen, HOME (build/shots/)" "$OUT/app_test"
+# shellcheck disable=SC2086
+$CC $APP_FLAGS -o "$OUT/vocoder_test" tests/vocoder_test.c -lm
+run "vocoder: the author's gen~ export's output (tests/vocoder_ref.h), the freeze, silence, noise, limits" "$OUT/vocoder_test"
 
 # ---------------------------------------------------------------- sanitizers
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer -g"
@@ -83,6 +88,9 @@ if echo 'int main(void){return 0;}' | ${CC%% *} $SAN -x c -o "$OUT/san_probe" - 
     # shellcheck disable=SC2086
     $SCC $APP_FLAGS -o "$A/app_test" tests/app_test.c -lm
     run "ASan/UBSan: app" "$A/app_test"
+    # shellcheck disable=SC2086
+    $SCC $APP_FLAGS -o "$A/vocoder_test" tests/vocoder_test.c -lm
+    run "ASan/UBSan: vocoder" "$A/vocoder_test"
 else
     echo "== skip the sanitizer runs (the compiler has no ASan / UBSan)"
 fi

@@ -1,12 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The panel (docs/SPEC.md "Screen", "Controls"): one page under a top bar and above a footer: the stream from the
- * host and its meters, the receive buffer, the dropouts, the clock, the stream back to the host, the speaker's
- * meters. EDIT resets the counters; HOME held in the first seconds after power-on presents the plain MIDI device
- * (a way to the update path if a host does not take the audio device); the MASTER pot is the speaker's level.
- *
+/* The panel (docs/SPEC.md "v0.2"): one page under a top bar and above a footer: the stream from the host, the
+ * modulator's meter, the 16 bands' envelopes as bars (held while frozen), res / gain / noise, FREEZE, the voices,
+ * the octave, the audio load, the output's meter.
+ *   KNOB 1 res, KNOB 2 gain, KNOB 3 noise (0 .. 1 in steps of 0.01; the vocoder maps them onto gen's ranges)
+ *   REC the freeze (toggle, its LED lit while frozen); OCT- / OCT+ the keys' octave; EDIT the counters to zero
+ *   HOME held in the first seconds after power-on: the plain MIDI device (a way to the update path)
+ *   MASTER the internal output's level
  * Lazy drawing, by rows: every row has a signature of what it shows; a frame sends only the rows whose signature
- * changed (a meter row is 240 x 18: ~6 ms on the SPI, the whole screen ~75 ms), everything when app_redraw is set. */
+ * changed, everything when app_redraw is set. */
 #define PAL_ICE 3u               /* tools/gen_ui_palettes.py PALETTES: GREY GREEN AMBER ICE .. (ids are append-only) */
 #define TOP_H 26
 #define FOOT_Y 218
@@ -14,9 +16,12 @@
 #define MSG_MS 2000u
 #define BAR_X 60                 /* the meters' bars: x, width (-60 .. 0 dBFS) */
 #define BAR_W 168
-#define RING_SCALE 384u          /* the buffer bar: 0 .. this many frames */
+#define BANDS_Y 66
+#define BANDS_H 76
+#define BAND_MAX_H 56u           /* the tallest bar (the strip less the labels' line and the floor)*/
 #define SAFE_WINDOW_MS 3000u     /* HOME held within this long after power-on ... */
 #define SAFE_HOLD_MS 500u        /* ... for this long: the plain MIDI device */
+#define K_GAIN0 8u               /* gain's knob at power-on: 1 + 49 x 0.08 = 4.9 (gen's default 5) */
 
 typedef struct {
     uint8_t y, h;
@@ -37,6 +42,7 @@ static struct {
     int32_t px[NPK], hold[NPK];  /* the meters: bar and hold, pixels */
     uint32_t hold_t[NPK];
     uint8_t hot[NPK];            /* the peak reached -1 dBFS (red) */
+    uint8_t band_h[VB];          /* the bands' bars, pixels */
     uint32_t overlaps;           /* label / value rows whose texts would meet (lv_overlap) */
 } ui;
 
@@ -78,12 +84,13 @@ static char *cnum(char *b, uint32_t u)           /* a counter on screen: at most
     return u > 99999u ? cat(b, "99999+") : unum(b, u);
 }
 
-static char *ms10(char *b, uint32_t frames)      /* frames -> "12.3" (ms, one decimal); up to 4 s */
+static char *fix(char *b, uint32_t v, uint32_t div)   /* v / div with one or two decimals: "0.25", "23.8" */
 {
-    uint32_t t = ((frames > 4u * FS ? 4u * FS : frames) * 10000u + FS / 2u) / FS;
-    b = unum(b, t / 10u);
+    b = unum(b, v / div);
     *b++ = '.';
-    *b++ = (char)('0' + t % 10u);
+    if (div == 100u)
+        *b++ = (char)('0' + v % 100u / 10u);
+    *b++ = (char)('0' + v % 10u);
     *b = 0;
     return b;
 }
@@ -123,8 +130,7 @@ static uint16_t state_colour(uint32_t st)
 
 static const char *state_text(uint32_t st)
 {
-    return st == ST_STREAM ? "44.1K 16-BIT STEREO" : st == ST_SIM ? "SIMULATED 44.1K" :
-           st == ST_IDLE ? "IDLE" : "OFF: USB MIDI ONLY";
+    return st == ST_STREAM ? "44.1K" : st == ST_SIM ? "SIMULATED" : st == ST_IDLE ? "IDLE" : "OFF: USB MIDI ONLY";
 }
 
 /* a label at x 8 and a value right-aligned at 232 must not meet (the host lint sees cut text, not two texts
@@ -135,37 +141,23 @@ static void lv_overlap(const char *label, const char *value)
         ui.overlaps++;
 }
 
-static void row_lv(uint32_t y, uint32_t h, const char *label, const char *value, uint16_t vc)
+static void row_lv(uint32_t y, uint32_t h, const char *label, const char *value, uint16_t vc_)
 {
     lv_overlap(label, value);
     cv_begin(240, h, T_BG);
     cv_text(8, CAP_IN(S, (int32_t)h), &AF_S, label, T_MID);
-    cv_text_r(232, CAP_IN(S, (int32_t)h), &AF_S, value, vc, T_BG);
+    cv_text_r(232, CAP_IN(S, (int32_t)h), &AF_S, value, vc_, T_BG);
     cv_blit(0, y);
 }
 
-/* the stream back to the host: 0 idle, 1 open (alt 1, not read yet), 2 recording; and its glitches */
-static uint32_t back_state(void)
-{
-#if FELUCCA_UAC
-    return !uac.alt ? 0u : uac.flowing ? 2u : 1u;
-#else
-    return 0;
-#endif
-}
+static uint32_t drops(void) { return rx.underruns + rx.overruns + rx.bad; }
 
-static uint32_t back_drops(void)
-{
-#if FELUCCA_UAC
-    return uac.underruns + uac.overruns + uac.missed;
-#else
-    return 0;
-#endif
-}
+static uint32_t cpu_pct(void) { return audio_cpu_q8 * 100u / 256u; }   /* the whole audio ISR (audio.c) */
+static uint32_t voc_pct(void) { return snd.voc_q8 * 100u / 256u; }     /* the vocoder alone (sound.c) */
 
 /* ------------------------------------------------------------ rows --- */
-enum { R_FROM, R_BUF, R_DROPS, R_CLOCK, R_BACK };
-static const char *const PK_NAME[NPK] = {"IN L", "IN R", "SPK L", "SPK R"};
+enum { R_FROM, R_PARAMS, R_STATUS };
+static const char *const PK_NAME[NPK] = {"VOICE", "SYNTH", "OUT"};
 
 static uint32_t sig_top(uint32_t a)
 {
@@ -201,7 +193,7 @@ static void draw_foot(uint32_t a)
     cv_begin(240, FOOT_H, T_BG);
     cv_rect(0, 0, 240, 1, T_LINE);
     cv_text_in(0, CAP_IN(S, FOOT_H) + 1, 240, &AF_S,
-               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : "MASTER: SPEAKER \xB7 EDIT: RESET",
+               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : "K1 RES \xB7 K2 GAIN \xB7 K3 NOISE \xB7 REC FREEZE",
                on ? (ui.msg_warn ? T_ACCENT : T_TEXT) : rx_midi_only ? T_ACCENT : T_DIM, T_BG);
     cv_blit(0, FOOT_Y);
 }
@@ -213,53 +205,96 @@ static uint32_t sig_meter(uint32_t k)
 
 static void draw_meter(uint32_t k)
 {
-    static const uint8_t Y[NPK] = {48, 66, 181, 199};
-    cv_begin(240, 18, T_BG);
-    cv_text(8, CAP_IN(S, 18), &AF_S, PK_NAME[k], T_MID);
-    cv_rect(BAR_X, 5, BAR_W, 8, T_LINE);
+    static const uint8_t Y[NPK] = {47, 0, 199};
+    cv_begin(240, 17, T_BG);
+    cv_text(8, CAP_IN(S, 17), &AF_S, PK_NAME[k], T_MID);
+    cv_rect(BAR_X, 5, BAR_W, 7, T_LINE);
     if (ui.px[k])
-        cv_rect(BAR_X, 5, ui.px[k], 8, ui.hot[k] ? T_REC : T_THEME);
+        cv_rect(BAR_X, 5, ui.px[k], 7, ui.hot[k] ? T_REC : T_THEME);
     if (ui.hold[k] > 1)
-        cv_rect(BAR_X + ui.hold[k] - 2, 3, 2, 12, ui.hot[k] ? T_REC : T_TEXT);
+        cv_rect(BAR_X + ui.hold[k] - 2, 3, 2, 11, ui.hot[k] ? T_REC : T_TEXT);
     cv_blit(0, Y[k]);
+}
+
+static uint32_t sig_bands(uint32_t a)
+{
+    uint32_t h = sig_mix(2166136261u, vc.freeze), k;
+    (void)a;
+    for (k = 0; k < VB; k++)
+        h = sig_mix(h, ui.band_h[k]);
+    return h;
+}
+
+static void draw_bands(uint32_t a)               /* the 16 envelopes, low to high, 14 px a band */
+{
+    uint32_t k;
+    uint16_t c = vc.freeze ? T_ACCENT : T_THEME;
+    (void)a;
+    int32_t ly = BANDS_H - (int32_t)AF_S.h, floor = ly - 1;   /* the labels' line at the bottom, the bars above */
+    cv_begin(240, BANDS_H, T_BG);
+    for (k = 0; k < VB; k++) {
+        int32_t x = 9 + (int32_t)k * 14, h = ui.band_h[k];
+        cv_rect(x, floor, 11, 1, T_LINE);
+        if (h)
+            cv_rect(x, floor - h, 11, h, c);
+    }
+    cv_text(8, ly, &AF_S, "100", T_DIM);
+    cv_text_r(232, ly, &AF_S, "4.5K", T_DIM, T_BG);
+    if (vc.freeze)
+        cv_text_in(0, ly, 240, &AF_S, "FROZEN", T_ACCENT, T_BG);
+    cv_blit(0, BANDS_Y);
 }
 
 static uint32_t sig_info(uint32_t k)
 {
     uint32_t h = sig_mix(2166136261u, k);
     switch (k) {
-    case R_FROM: return sig_mix(h, rx_state());
-    case R_BUF: return sig_mix(sig_mix(sig_mix(h, rx.fill_now / 4u), rx.fill_min), rx.fill_max);
-    case R_DROPS: return sig_mix(sig_mix(h, rx.underruns), rx.overruns + rx.bad);
-    case R_CLOCK: return sig_mix(sig_mix(h, (uint32_t)rx_ppm()), rx.streaming ? rx.elapsed / FS : 0xFFFFFFFFu);
-    default: return sig_mix(sig_mix(h, back_state()), back_drops());
+    case R_FROM: return sig_mix(sig_mix(h, rx_state()), drops());
+    case R_PARAMS: return sig_mix(sig_mix(sig_mix(h, vc.k_res), vc.k_gain), vc.k_noise);
+    default:
+        return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(h, vc.freeze), syn.sounding), (uint32_t)syn.octave),
+                               cpu_pct()), voc_pct());
     }
 }
 
-static void draw_buf(void)
+static void draw_params(void)                    /* three columns: RES, GAIN, NOISE (0 .. 1) */
 {
-    char b[32], *p;
-    int32_t x0 = 8, w = 224, fx;
-    uint32_t f = rx.fill_now;
-    p = unum(b, f);
-    p = cat(p, " FR \xB7 ");
-    cat(ms10(p, f), " MS");
-    cv_begin(240, 36, T_BG);
-    lv_overlap("BUFFER", b);
-    cv_text(8, CAP_IN(S, 20), &AF_S, "BUFFER", T_MID);
-    cv_text_r(232, CAP_IN(S, 20), &AF_S, b, T_TEXT, T_BG);
-    cv_rect(x0, 22, w, 8, T_LINE);
-    fx = (int32_t)((f > RING_SCALE ? RING_SCALE : f) * (uint32_t)w / RING_SCALE);
-    if (fx)
-        cv_rect(x0, 22, fx, 8, T_THEME);
-    cv_rect(x0 + (int32_t)(RX_TARGET * (uint32_t)w / RING_SCALE), 19, 1, 14, T_TEXT);   /* the target */
-    if (rx.fill_max >= rx.fill_min) {            /* the half-start fill's range since the stream began (or EDIT) */
-        uint32_t lo = rx.fill_min > RING_SCALE ? RING_SCALE : rx.fill_min;
-        uint32_t hi = rx.fill_max > RING_SCALE ? RING_SCALE : rx.fill_max;
-        cv_rect(x0 + (int32_t)(lo * (uint32_t)w / RING_SCALE), 31, 2, 4, T_ACCENT);
-        cv_rect(x0 + (int32_t)(hi * (uint32_t)w / RING_SCALE) - 2, 31, 2, 4, T_ACCENT);
+    static const char *const L[3] = {"RES", "GAIN", "NOISE"};
+    uint8_t v[3];
+    char b[12];
+    uint32_t k;
+    v[0] = vc.k_res;
+    v[1] = vc.k_gain;
+    v[2] = vc.k_noise;
+    cv_begin(240, 34, T_BG);
+    for (k = 0; k < 3u; k++) {
+        cv_text_in((int32_t)k * 80, 0, 80, &AF_S, L[k], T_MID, T_BG);
+        fix(b, v[k], 100u);
+        cv_text_in((int32_t)k * 80, 15, 80, &AF_M, b, T_THEME, T_BG);
     }
-    cv_blit(0, 86);
+    cv_blit(0, 144);
+}
+
+/* FREEZE, the voices, the octave, and the load: CPU the whole audio ISR, VOC the vocoder's filter bank alone (both
+ * a share of the time a half buffer lasts, averaged over ~93 ms; red over 80 %) */
+static void draw_status(void)
+{
+    char b[16];
+    cv_begin(240, 19, T_BG);
+    if (vc.freeze) {
+        cv_rrect(4, 2, 54, 15, 4, T_ACCENT, T_BG);
+        cv_text_in(4, CAP_IN(S, 19), 54, &AF_S, "FREEZE", T_INK, T_ACCENT);
+    } else
+        cv_text_in(4, CAP_IN(S, 19), 54, &AF_S, "FREEZE", T_DIM, T_BG);
+    unum(cat(b, "V"), syn.sounding);
+    cv_text_in(60, CAP_IN(S, 19), 32, &AF_S, b, syn.sounding ? T_TEXT : T_DIM, T_BG);
+    snum(cat(b, "OCT "), syn.octave);
+    cv_text_in(92, CAP_IN(S, 19), 44, &AF_S, b, T_TEXT, T_BG);
+    cat(unum(cat(b, "CPU "), cpu_pct()), "%");
+    cv_text_in(136, CAP_IN(S, 19), 52, &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID, T_BG);
+    cat(unum(cat(b, "VOC "), voc_pct()), "%");
+    cv_text_in(188, CAP_IN(S, 19), 50, &AF_S, b, voc_pct() > 80u ? T_REC : T_MID, T_BG);
+    cv_blit(0, 180);
 }
 
 static void draw_info(uint32_t k)
@@ -269,45 +304,24 @@ static void draw_info(uint32_t k)
     switch (k) {
     case R_FROM:
         st = rx_state();
-        row_lv(28, 20, "FROM HOST", state_text(st), state_colour(st));
+        p = cat(b, state_text(st));
+        if (drops())
+            cnum(cat(p, " \xB7 DROPS "), drops());
+        row_lv(28, 19, "HOST", b, drops() ? T_REC : state_colour(st));
         break;
-    case R_BUF: draw_buf(); break;
-    case R_DROPS:
-        p = cnum(cat(b, "UNDER "), rx.underruns);   /* (OVER: packets dropped, the ring full or a bad one) */
-        cnum(cat(p, " \xB7 OVER "), rx.overruns + rx.bad);
-        row_lv(124, 19, "DROPS", b, rx.underruns | rx.overruns | rx.bad ? T_REC : T_TEXT);
-        break;
-    case R_CLOCK:
-        if (rx.streaming) {
-            uint32_t s = rx.elapsed / FS;
-            p = cat(snum(b, rx_ppm()), " PPM \xB7 ");
-            p = unum(p, s / 60u);
-            *p++ = ':';
-            *p++ = (char)('0' + s % 60u / 10u);
-            *p++ = (char)('0' + s % 10u);
-            *p = 0;
-        } else
-            str_cpy(b, "--", sizeof b);
-        row_lv(143, 19, "CLOCK \xB7 UP", b, T_TEXT);
-        break;
-    default:
-        st = back_state();
-        p = cat(b, st == 2u ? "RECORDING" : st == 1u ? "OPEN" : "IDLE");
-        if (back_drops())
-            cnum(cat(p, " \xB7 DROPS "), back_drops());
-        row_lv(162, 19, "TO HOST", b, back_drops() ? T_REC : st == 2u ? T_THEME : T_MID);
-        break;
+    case R_PARAMS: draw_params(); break;
+    default: draw_status(); break;
     }
 }
 
 static const row_t ROWS[] = {
     {0, TOP_H, sig_top, draw_top, 0},
-    {28, 20, sig_info, draw_info, R_FROM},
-    {48, 18, sig_meter, draw_meter, PK_INL}, {66, 18, sig_meter, draw_meter, PK_INR},
-    {86, 36, sig_info, draw_info, R_BUF},
-    {124, 19, sig_info, draw_info, R_DROPS}, {143, 19, sig_info, draw_info, R_CLOCK},
-    {162, 19, sig_info, draw_info, R_BACK},
-    {181, 18, sig_meter, draw_meter, PK_OUTL}, {199, 18, sig_meter, draw_meter, PK_OUTR},
+    {28, 19, sig_info, draw_info, R_FROM},
+    {47, 17, sig_meter, draw_meter, PK_MOD},
+    {BANDS_Y, BANDS_H, sig_bands, draw_bands, 0},
+    {144, 34, sig_info, draw_info, R_PARAMS},
+    {180, 19, sig_info, draw_info, R_STATUS},
+    {199, 17, sig_meter, draw_meter, PK_OUT},
     {FOOT_Y, FOOT_H, sig_foot, draw_foot, 0}};
 #define NROWS (sizeof ROWS / sizeof ROWS[0])
 
@@ -329,7 +343,7 @@ static void ui_draw(void)                        /* the rows that changed; every
 }
 
 /* ------------------------------------------------------------ input --- */
-static void ui_master(void)                      /* the MASTER pot as the speaker's level, 0 .. 256 (as Percolator) */
+static void ui_master(void)                      /* the MASTER pot as the internal output's level, 0 .. 256 */
 {
     static int32_t avg = -1;
     int32_t v, q;
@@ -353,10 +367,54 @@ static void usb_audio_off(void)                  /* the plain MIDI device until 
     msg("USB: MIDI ONLY (AUDIO OFF)", 1);
 }
 
+static uint8_t knob(uint32_t role, uint8_t v)    /* a knob's detents onto 0 .. 100 */
+{
+    int32_t s = panel_enc(role), n = (int32_t)v + s;
+    return (uint8_t)(n < 0 ? 0 : n > 100 ? 100 : n);
+}
+
+static void ui_knobs(void)
+{
+    char b[40], *p;
+    uint8_t v;
+    if ((v = knob(EN_K1, vc.k_res)) != vc.k_res) {   /* res: Q = 15 + 35 x (shown x 10 in integers) */
+        vc.k_res = v;
+        p = fix(cat(b, "RES "), v, 100u);
+        fix(cat(p, " \xB7 Q "), 150u + (35u * v + 5u) / 10u, 10u);
+        msg(b, 0);
+    }
+    if ((v = knob(EN_K2, vc.k_gain)) != vc.k_gain) {   /* gain: 1 + 49 x */
+        vc.k_gain = v;
+        p = fix(cat(b, "GAIN "), v, 100u);
+        fix(cat(p, " \xB7 X"), 10u + (49u * v + 5u) / 10u, 10u);
+        msg(b, 0);
+    }
+    if ((v = knob(EN_K3, vc.k_noise)) != vc.k_noise) {
+        vc.k_noise = v;
+        fix(cat(b, "NOISE "), v, 100u);
+        msg(b, 0);
+    }
+}
+
 static void ui_buttons(void)
 {
+    char b[24];
     uint32_t now = fm1_in.buttons, pressed = now & ~ui.last_buttons;
     ui.last_buttons = now;
+    if (pressed & panel_mask(B_REC)) {
+        vc.freeze = !vc.freeze;
+        msg(vc.freeze ? "FREEZE ON: THE SHAPE HELD" : "FREEZE OFF", 0);
+    }
+    if (pressed & panel_mask(B_OCTDN) && syn.octave > OCT_MIN) {
+        syn.octave--;
+        snum(cat(b, "OCTAVE "), syn.octave);
+        msg(b, 0);
+    }
+    if (pressed & panel_mask(B_OCTUP) && syn.octave < OCT_MAX) {
+        syn.octave++;
+        snum(cat(b, "OCTAVE "), syn.octave);
+        msg(b, 0);
+    }
     if (pressed & panel_mask(B_EDIT)) {
         rx.reset_req = 1;
 #if FELUCCA_UAC
@@ -374,7 +432,7 @@ static void ui_buttons(void)
         usb_audio_off();
 }
 
-static void ui_meters(void)                      /* the peaks since the last frame -> bars and holds */
+static void ui_meters(void)                      /* the peaks since the last frame -> bars and holds; the bands */
 {
     uint32_t k;
     for (k = 0; k < NPK; k++) {
@@ -388,15 +446,17 @@ static void ui_meters(void)                      /* the peaks since the last fra
             ui.hold[k] = ui.hold[k] > 3 ? ui.hold[k] - 3 : 0;
     }
     snd.pk_req = 1;                              /* the ISR publishes the next peaks at its next block */
+    for (k = 0; k < VB; k++)                     /* 0 .. 255 (60 dB) -> 0 .. 56 px, in 4 px steps (fewer redraws) */
+        ui.band_h[k] = (uint8_t)(vc.pub_env[k] * BAND_MAX_H / 255u & ~3u);
 }
 
-static void ui_leds(void)                        /* what is held is lit (ids: 0..13 buttons, 14..40 keys) */
+static void ui_leds(void)                        /* held buttons, REC while frozen, the keys whose voice sounds */
 {
-    uint32_t i;
-    for (i = 0; i < 14u; i++)
-        fm1_led_key(i, (int)((fm1_in.buttons >> i) & 1u));
-    for (i = 0; i < 27u; i++)
-        fm1_led_key(14u + i, (int)((fm1_in.notes >> i) & 1u));
+    uint32_t b, k;
+    for (b = 0; b < NB; b++)
+        fm1_led_key(panel.btn[b], panel_held(b) || (b == B_REC && vc.freeze));
+    for (k = 0; k < 27u; k++)
+        fm1_led_key(14u + k, (int)((syn.lit >> k) & 1u));
 }
 
 static void ui_init(void)
@@ -404,12 +464,14 @@ static void ui_init(void)
     palette_set(PAL_ICE);
     ui.drawn = 0;
     ui.t0 = fm1_ms;
+    vc.k_gain = K_GAIN0;
 }
 
 static void ui_frame(void)
 {
     ui.frames++;
     ui_master();
+    ui_knobs();
     ui_buttons();
     ui_meters();
     ui_leds();

@@ -10,14 +10,17 @@
 const { chromium } = require('playwright');
 const fs = require('fs');
 const [url, out = 'build/emu_shots'] = process.argv.slice(2);
-const STEPS = [                                     // Blue Vocoder v0.1: the echo page with the simulated USB host
-  ['wait', 1500],
-  ['shot', 'streaming'],                              // FROM HOST: SIMULATED, the meters, the buffer, the clock
-  ['button', 'EDIT', 200],                            // the counters to zero
-  ['wait', 400],
-  ['shot', 'reset'],
-  ['wait', 4000],
-  ['shot', 'later'],                                  // the uptime, the buffer holding its target
+const STEPS = [                                     // Blue Vocoder v0.2: the simulated voice through the vocoder
+  ['wait', 1200],
+  ['shot', 'voice'],                                  // the voice's bands, no key: silent
+  ['key', 'z', 1500],                                 // F3 held: the vocoder sounds
+  ['shot', 'playing'],
+  ['knob', 'KNOB 1', 40],                             // res up
+  ['shot', 'res'],
+  ['button', 'REC', 200],                             // freeze
+  ['wait', 500],
+  ['shot', 'frozen'],
+  ['button', 'REC', 200],
 ];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

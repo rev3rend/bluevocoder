@@ -153,8 +153,17 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
   32-frame block from the smoothed Q, not per sample as the export does (its exp and cos per band per sample). The
   same signals through the author's export (compiled on the computer, outside the repo) and through the FM-1's
   code are compared in the host tests, against stored reference output.
-- **Screen:** the stream from the host (state, dropouts), the 16 bands' envelopes as bars (held while frozen),
-  `res` / `gain` / `noise`, FREEZE, the voices sounding, the octave, the output meter.
+- **Screen:** the stream from the host (state, dropouts), the voice's meter, the 16 bands' envelopes as bars (held
+  and in the accent colour while frozen), `res` / `gain` / `noise` (0..1; turning one shows gen's value: "RES 0.25 ·
+  Q 23.8", "GAIN 0.08 · X4.9"), FREEZE, the voices sounding, the octave, **CPU** (the whole audio ISR) and **VOC**
+  (the vocoder's filter bank alone, timed with TIMER4 around it), both a share of a half buffer averaged over
+  ~93 ms, red over 80 %; the output meter.
+- **Output level:** the vocoder's output × 2 (`MAKEUP`, `firmware/app/sound.c`), then a soft clip above −6 dBFS; the
+  synth's voices peak at −12 dBFS each. To be tuned by ear.
+- **Built (2026-11-27):** the port matches the gen~ export to about −80 dB (`tests/vocoder_test.c`); host tests and
+  the emulator green; never run on the unit before its first install.
+- **Install from the shell:** `python3 tools/fm1_install.py build/firmware.fwsc` with Miniconda's `python3` (it has
+  `mido` and `python-rtmidi`), as in the author's other FM-1 projects.
 
 ## Before the first install
 
