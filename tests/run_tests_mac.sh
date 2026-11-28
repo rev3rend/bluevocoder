@@ -10,7 +10,7 @@
 cd "$(dirname "$0")/.."
 [ -f build/firmware.fwsc ] || { echo "run ./build.sh first"; exit 1; }
 docker info >/dev/null 2>&1 || { echo "run_tests_mac.sh: Docker is not running (open -a Docker)"; exit 1; }
-IMG=fm1-host-tests:bookworm-c
+IMG=fm1-host-tests:bookworm-c2
 docker image inspect "$IMG" >/dev/null 2>&1 || docker build -q -t "$IMG" tests/docker >/dev/null || exit 1
 
 fail=0

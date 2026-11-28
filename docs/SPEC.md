@@ -33,37 +33,42 @@ which must keep working (see "Risks").
 | EDIT | Reset the counters (dropouts, min/max fill, latency statistics). |
 | SAVE | Store the settings (one record). The screen confirms "SAVED". |
 | KNOB 1 | USB input gain, −∞ / −40..+12 dB in 1 dB steps (default 0 dB). |
-| KNOB 2 | Test synth level, −∞ / −40..0 dB (default −12 dB). |
+| KNOB 2 | Test synth level, −∞ / −40..0 dB (default −6 dB). |
 | KNOB 3 | Test synth filter cutoff, 0..127 (default 90). |
 | KNOB 4 | Test synth release, 0..127 (≈5 ms..2 s, default 30). |
 | ALGORITHM (encoder) | Input mode: STEREO / MONO (L+R)/2 / LEFT / RIGHT. Mono modes play the result on both sides. |
 | PRESETS (encoder) | "SOON" (vocoder presets). |
 | FX, SCL, ENV, LFO, GLO, ARP, SEQ, REC | "SOON" on screen (vocoder pages, later milestones). |
-| MASTER pot | Output volume (the platform's). |
+| MASTER pot | Output volume (read by the app, as in Percolator: the kit's platform does not use it). |
 
 Output goes to the speaker and the headphone jack the way the platform already handles them.
 
 ## Screens (240 × 240, dark)
 
-Palette: black background, white text, cyan/blue for meters and values, amber for warnings, red for dropouts and
-errors. The top bar on every page shows the name, the page name and a USB state dot (grey: no host, blue: host
-connected and audio idle, cyan: streaming).
+Palette: the kit's ICE palette (dark blue background, light text, blue for meters and values, its warm accent for
+warnings and "SOON"), red for dropouts, clips and errors. The top bar on every page shows the name, the page name and
+a USB state dot (dim: OFF, no USB audio in this build; mid grey: idle; blue: streaming; the accent: the simulated
+host of the host tests and the emulator). The footer shows the page's hints, or for 1.5 s what a control just did.
+
+The pages are drawn lazily by rows: each row (a meter, a counter) has its own signature and is sent to the panel
+only when it changes.
 
 ### METERS
 
 - Peak meters with a hold for USB IN L and R (after gain), the test synth, and the output L and R; dB scale −60..0,
   red over −1 dBFS.
-- One line of text: the input mode, the gain in dB, the synth level, the octave.
-- Clip counter (output samples at full scale since the last reset).
+- Three lines of text: the input mode and gain, and the octave; the synth level, and the clip counter (output
+  samples at full scale since the last reset, red when not 0); the synth's cutoff (Hz) and release (ms).
 
 ### LINK
 
-- Stream: "NO HOST" / "IDLE" / "STREAMING 44.1K 16-BIT STEREO".
+- Stream: "OFF: SOON (M1)" (until the audio OUT endpoint exists) / "IDLE" / "44.1K 16-BIT STEREO" /
+  "SIMULATED 44.1K".
 - Receive ring: a bar with the current fill and min/max marks, the target band drawn, the value in frames and ms.
-- Counters: underruns (ring empty when the output needed a frame), overruns (packet dropped, ring full), packets
-  per second, bad or short packets.
-- Clock: host-to-FM-1 drift in ppm and the correction currently applied (the feedback value, or the resampling
-  ratio).
+- Counters: underruns (the ring ran dry and packets came back within 20 ms: a gap; a host that stops is not an
+  underrun), overruns (packet dropped, ring full), packets per second, bad packets (empty or over 64 frames).
+- Clock: host-to-FM-1 drift in ppm (measured from 1 s into the stream, shown after 5 s) and the correction
+  currently applied (the feedback value, or the resampling ratio; "SOON (M3)" until then).
 - Uptime of the current stream (mm:ss), so a long run without dropouts can be read off.
 
 ### LATENCY
@@ -88,9 +93,12 @@ rate.
   sends 44 or 45 frames per 1 ms packet as the FM-1's clock asks. The fallback, if a host ignores feedback, is a
   slow adaptive resampling steered by the ring's fill. Which is used is shown on LINK.
 - **Output to the host (for the latency test):** the kit's existing UAC IN (USB microphone) path is enabled
-  (`FELUCCA_UAC=1`, 44.1 kHz only, `FELUCCA_UAC_48K=0`). It carries the FM-1's output mix plus the latency ping.
-- **Test synth:** 4 voices, each a band-limited saw with a one-pole low-pass and an AR envelope, mixed at the
-  synth level. Note-off on key release, on MIDI note-off / note-on with velocity 0, on all-notes-off (CC 123), and
+  (`FELUCCA_UAC=1`, 44.1 kHz only, `FELUCCA_UAC_48K=0`). It carries the test synth plus the latency ping, **never
+  the received input**: a host that loops its input back to its output would otherwise feed the input round for
+  ever. (The kit's UAC IN taps the master output; M4 gives it this stream instead.)
+- **Test synth:** 4 voices, each a band-limited saw (PolyBLEP) with a one-pole low-pass (100 Hz..18 kHz) and an
+  AR envelope (attack ~5 ms, release 5 ms..2 s to −60 dB), a voice peaking at about −9 dBFS, mixed at the synth
+  level. The keys' octave applies at the press (a key's note-off matches the note it started). Note-off on key release, on MIDI note-off / note-on with velocity 0, on all-notes-off (CC 123), and
   in `app_audio_stop`. Voice stealing: oldest.
 - **Effects:** none in v0.1.
 - **Budget:** the ring and the counters are a few KB of RAM; the ISR cost is the 4 voices plus a copy per frame, a
@@ -99,12 +107,13 @@ rate.
 
 ## Latency measurement
 
-1. On PLAY, the FM-1 writes a ping (a short full-scale click, a single-sample-wide edge followed by a few samples of
-   a known pattern) into the stream it *sends* to the host (UAC IN), and notes the frame counter.
+1. On PLAY, the FM-1 writes a ping (four samples of ±30000, alternating: a burst at Nyquist that music does not
+   make) into the stream it *sends* to the host (UAC IN), and notes the frame counter.
 2. On the host, the FM-1's input is looped straight to its output (a helper script, `tools/usb_loopback.py`, using
    the system's audio API, or a DAW with input monitoring).
-3. The FM-1 watches the received stream (before gain) for the pattern and computes the round trip in frames, then
-   in ms. No return after 1 s counts as a timeout.
+3. The FM-1 watches the received stream (before gain, left channel) for three steps over 20000 in a row with
+   alternating sign, and computes the round trip in frames, then in ms. No return after 1 s counts as a timeout.
+   The host must loop at unity gain (a host volume more than ~3 dB down hides the ping).
 
 The ping goes only to the host, not to the speaker. The round trip includes both directions of USB and the host's
 buffers; the FM-1's own share is shown apart (see LATENCY). The target for a playable vocoder is under 20 ms round
@@ -122,7 +131,7 @@ One record (the store, the app's own `APP_ID`), loaded in `app_init`, written on
 | --- | --- | --- |
 | input gain | −41 (= −∞)..+12 dB | 0 |
 | input mode | STEREO / MONO / LEFT / RIGHT | STEREO |
-| synth level | −41 (= −∞)..0 dB | −12 |
+| synth level | −41 (= −∞)..0 dB | −6 |
 | synth cutoff | 0..127 | 90 |
 | synth release | 0..127 | 30 |
 | octave | −2..+2 | 0 |
@@ -174,7 +183,11 @@ Damaged or out-of-range values fall back to their defaults, field by field. A re
 
 - **M0, skeleton:** the three pages, every control wired (or "SOON"), the test synth from the keys and MIDI, the
   settings record, the input path fed by a simulated source in the host tests and the emulator (meters, ring,
-  counters, a simulated latency loop). Host tests, emulator screenshots.
+  counters, a simulated latency loop). Host tests, emulator screenshots. **Done (2026-11-27):** the USB device is
+  unchanged (MIDI only), so on the unit the stream reads OFF; in the host tests the simulated host (a 110 Hz buzz,
+  a 256-frame loopback) measures a round trip of 370 frames (8.4 ms), the FM-1's ring holding ~104 frames (the
+  target 96), and a host clock 500 ppm fast reads +556 ppm after 7 s. The browser emulator starts with the
+  simulated host on (`web_sim(0)` turns it off).
 - **M1, enumeration:** the composite descriptors (MIDI + UAC IN + UAC OUT, 44.1 kHz 16-bit stereo), the alternate
   settings, and the endpoint set up for OUT. Host tests on the descriptors. On the unit: the computer shows the
   FM-1 as an audio output and input; the firmware update over USB-MIDI still works.

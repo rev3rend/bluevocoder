@@ -12,6 +12,8 @@ const { instance } = await WebAssembly.instantiate(readFileSync(process.argv[2] 
 const ex = instance.exports;
 ex._initialize();
 ex.web_boot();
+const sim = ex.web_sim;                      // Blue Vocoder: its simulated USB host streams by default; off for the
+if (sim) sim(0);                             // silence checks, on again for its own check at the end
 const N = 128;
 const render = (quanta) => {
   let peak = 0;
@@ -54,6 +56,14 @@ ok(render(50) > 0.05, "MIDI note-on sounds");
 ex.web_midi(0x80, 69, 0);
 render(10);
 ok(render(20) === 0, "MIDI note-off: silent");
+
+if (sim) {
+  ex.web_keys(0);
+  sim(1);
+  ok(render(200) > 0.01, "the simulated USB host: its stream heard");
+  sim(0);
+  render(20);
+}
 
 const t0 = performance.now();
 ex.web_keys(1);

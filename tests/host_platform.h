@@ -10,6 +10,7 @@
  * host_midi(status, d1, d2) (a message on USB-MIDI IN), host_midi_out(&pkt) (what the app sent), nor[] (the flash
  * behind storage_hw.c's st_read / st_erase / st_prog and store.c). */
 #include <stdint.h>
+#define FM1_HOST 1               /* the app may tell (app.c): Blue Vocoder's simulated USB host runs here only */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
