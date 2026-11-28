@@ -1,0 +1,16 @@
+{
+  "name": "BLUE VOCODER",
+  "title": "Blue Vocoder",
+  "description": "A vocoder for the M-VAVE FM-1 whose modulator streams in over USB audio and whose carrier is an internal polysynth; v0.1 tests USB audio in, out and round-trip latency.",
+  "kind": "synth",
+  "version": "0.1",
+  "authors": "R. Luke DuBois",
+  "year": 2026,
+  "app_id": "0x46048AEC",
+  "features": {
+    "trs_midi": true,
+    "ci": true,
+    "graphify": true
+  },
+  "made": "2026-11-27"
+}
