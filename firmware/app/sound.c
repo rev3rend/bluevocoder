@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* The audio ISR's part (docs/SPEC.md "v0.2"): MIDI in to the synth, the synth (synth.c) as the carrier, the USB
- * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c), then the output: to the speaker and the
+ * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread), then the output: to the speaker and the
  * headphones at the MASTER level, and back to the host over USB at unity. A fixed make-up gain and a soft clip at
  * the end (the vocoder's level depends on the voice and the bands; tuned by ear later). */
 #define IABS(x) ((x) < 0 ? -(x) : (x))
@@ -53,19 +53,18 @@ static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5
 /* the carrier and the modulator to float, the vocoder, the output back to Q15 (mono into echo, both sides) */
 static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
 {
-    float car[CTL], mod[CTL], out[CTL];
+    float car[CTL], mod[CTL], ol[CTL], or_[CTL];
     uint32_t i, knee = 0;
     for (i = 0; i < n; i++) {
         car[i] = (float)snd.car[i] * (1.0f / 32768.0f);
         mod[i] = (float)(snd.in[2u * i] + snd.in[2u * i + 1u]) * (0.5f / 32768.0f);   /* L + R summed */
     }
-    vc_process(car, mod, out, n);
+    vc_process(car, mod, ol, or_, n);
     for (i = 0; i < n; i++) {
-        float y = out[i] * MAKEUP;
-        int32_t s;
-        knee += y > 0.5f || y < -0.5f;
-        s = (int32_t)(snd_soft(y) * 32767.0f);
-        snd.echo[2u * i] = snd.echo[2u * i + 1u] = s;
+        float yl = ol[i] * MAKEUP, yr = or_[i] * MAKEUP;
+        knee += (yl > 0.5f || yl < -0.5f) + (yr > 0.5f || yr < -0.5f);
+        snd.echo[2u * i] = (int32_t)(snd_soft(yl) * 32767.0f);
+        snd.echo[2u * i + 1u] = (int32_t)(snd_soft(yr) * 32767.0f);
     }
     return knee;
 }
@@ -114,13 +113,13 @@ static void snd_block(int32_t *out, uint32_t n)
     for (i = 0; i < NPK; i++)
         pk[i] = snd.pk_acc[i];
     for (i = 0; i < n; i++) {
-        int32_t m = (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = sat16(snd.car[i]), e = snd.echo[2u * i];
-        int32_t o = sat16(e * master >> 8);
-        out[2u * i] = o;
-        out[2u * i + 1u] = o;
+        int32_t m = (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = sat16(snd.car[i]);
+        int32_t el = snd.echo[2u * i], er = snd.echo[2u * i + 1u], e = IABS(el) > IABS(er) ? IABS(el) : IABS(er);
+        out[2u * i] = sat16(el * master >> 8);
+        out[2u * i + 1u] = sat16(er * master >> 8);
         pk[PK_MOD] = IABS(m) > pk[PK_MOD] ? IABS(m) : pk[PK_MOD];
         pk[PK_CAR] = IABS(c) > pk[PK_CAR] ? IABS(c) : pk[PK_CAR];
-        pk[PK_OUT] = IABS(e) > pk[PK_OUT] ? IABS(e) : pk[PK_OUT];
+        pk[PK_OUT] = e > pk[PK_OUT] ? e : pk[PK_OUT];
     }
     for (i = 0; i < NPK; i++)
         snd.pk_acc[i] = pk[i];

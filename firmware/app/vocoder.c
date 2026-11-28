@@ -11,7 +11,11 @@
  *                   two-pole resonator (gen's reson: y = (1 - r)(x - r x[n-2]) + 2 r cos w y[n-1] - r^2 y[n-2],
  *                   r = exp(-2 pi (Fc / Q) / sr)), |.| through an envelope follower (up 2 ms, down 20 ms), a latch
  *                   (freeze: the envelope held), times c through the same resonator, a DC block
- *   out             the 16 summed (mono)
+ *   out             the 16 summed, into two sides: spread 0 both get every band (mono); towards 1 the odd bands
+ *                   (band 1 = 104.5 Hz) fade out of the right side and the even ones out of the left (spread 1: odd
+ *                   left, even right). The near side keeps its band at unity, the far side 1 - spread, and both
+ *                   are lifted by sqrt(2 / (1 + (1 - spread)^2)) (VC_SPREAD_COMP) so each side's level stays about
+ *                   the mono one (the bands are mostly uncorrelated: power adds): x1 at 0, +3 dB at 1.
  *
  * Unlike the export, which computes exp and cos per band per sample, the cosines are constants here and r is
  * recomputed once per block (32 frames) from the smoothed Q. The loop runs band by band over the block, so a band's
@@ -34,6 +38,22 @@ static const float VC_2COS[VB] = {1.999778330f, 1.999345985f, 1.998963279f, 1.99
                                   1.993419912f, 1.989558855f, 1.983433950f, 1.973722944f, 1.958344437f, 1.934010235f,
                                   1.897211662f, 1.837146269f, 1.740395589f, 1.593232101f};
 
+/* sqrt(2 / (1 + (1 - s)^2)) for spread s = 0, 0.01, .. 1 (tools: python, exact to 6 places): no sqrt in the ISR */
+static const float VC_SPREAD_COMP[101] = {
+    1.000000f, 1.005012f, 1.010049f, 1.015111f, 1.020196f, 1.025304f, 1.030435f, 1.035589f,
+    1.040764f, 1.045960f, 1.051177f, 1.056413f, 1.061669f, 1.066944f, 1.072236f, 1.077545f,
+    1.082870f, 1.088211f, 1.093566f, 1.098934f, 1.104315f, 1.109708f, 1.115111f, 1.120523f,
+    1.125943f, 1.131371f, 1.136804f, 1.142242f, 1.147683f, 1.153126f, 1.158569f, 1.164011f,
+    1.169451f, 1.174886f, 1.180316f, 1.185738f, 1.191152f, 1.196554f, 1.201944f, 1.207319f,
+    1.212678f, 1.218019f, 1.223339f, 1.228637f, 1.233910f, 1.239156f, 1.244374f, 1.249561f,
+    1.254714f, 1.259832f, 1.264911f, 1.269950f, 1.274946f, 1.279897f, 1.284800f, 1.289652f,
+    1.294451f, 1.299194f, 1.303880f, 1.308504f, 1.313064f, 1.317559f, 1.321984f, 1.326337f,
+    1.330616f, 1.334817f, 1.338939f, 1.342978f, 1.346931f, 1.350796f, 1.354571f, 1.358252f,
+    1.361837f, 1.365323f, 1.368708f, 1.371989f, 1.375163f, 1.378229f, 1.381184f, 1.384025f,
+    1.386750f, 1.389358f, 1.391845f, 1.394211f, 1.396452f, 1.398567f, 1.400555f, 1.402413f,
+    1.404140f, 1.405734f, 1.407195f, 1.408521f, 1.409710f, 1.410761f, 1.411675f, 1.412449f,
+    1.413084f, 1.413578f, 1.413931f, 1.414143f, 1.414214f};
+
 typedef struct {
     float mx1, mx2, my1, my2;    /* the modulator's resonator */
     float cx1, cx2, cy1, cy2;    /* the carrier's resonator */
@@ -48,10 +68,10 @@ static struct {
     uint32_t rng;
     uint8_t started;             /* the smoothing starts at the first Q (gen starts at 0: a ~100 ms sweep) */
     /* set by the main loop (ui.c), read per block */
-    volatile uint8_t k_res, k_gain, k_noise;   /* KNOB 1..3, 0 .. 100 */
+    volatile uint8_t k_res, k_gain, k_noise, k_spread;   /* KNOB 1..4, 0 .. 100 */
     volatile uint8_t freeze;     /* REC: the envelopes held */
     /* or, for the tests: gen's own values (q >= 0 overrides the knobs) */
-    float t_q, t_gain, t_noise;
+    float t_q, t_gain, t_noise, t_spread;
     volatile uint8_t pub_env[VB];   /* the held envelopes for the screen, 0 .. 255 (log scale, 60 dB) */
 } vc = {.rng = 0x9E3779B9u, .t_q = -1.0f};
 
@@ -80,21 +100,28 @@ static FM1_FPU uint8_t vc_env_byte(float e)      /* an envelope (0 .. ~1) -> 0 .
     return (uint8_t)(255 - k * 255 / 60);
 }
 
-/* n frames (n <= CTL): carrier and modulator in (float, about -1 .. 1), the vocoder's output out */
-static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const float *mod, float *out, uint32_t n)
+/* n frames (n <= CTL): carrier and modulator in (float, about -1 .. 1), the vocoder's output out (left, right) */
+static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const float *mod, float *out_l, float *out_r,
+                                                         uint32_t n)
 {
-    float c[CTL], q, gain, noise, qt;
+    float c[CTL], q, gain, noise, qt, far, comp;
+    uint32_t sp;
     uint32_t i, k;
     int frozen = vc.freeze != 0;
     if (vc.t_q >= 0.0f) {                        /* (the tests: gen's values) */
         qt = vc.t_q;
         gain = vc.t_gain;
         noise = vc.t_noise;
+        sp = (uint32_t)(vc.t_spread * 100.0f + 0.5f);
     } else {                                     /* the knobs, 0 .. 1 onto gen's ranges */
         qt = 15.0f + 0.35f * (float)vc.k_res;
         gain = 1.0f + 0.49f * (float)vc.k_gain;
         noise = 0.01f * (float)vc.k_noise;
+        sp = vc.k_spread;
     }
+    sp = sp > 100u ? 100u : sp;
+    comp = VC_SPREAD_COMP[sp];
+    far = (1.0f - 0.01f * (float)sp) * comp;     /* a band's gain on its far side; comp on its near side */
     if (!vc.started) {
         vc.q1 = vc.q2 = vc.q3 = qt;
         vc.started = 1;
@@ -107,7 +134,7 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
         vc.q1 += VC_QSMOOTH * (qt - vc.q1);
         vc.q2 += VC_QSMOOTH * (vc.q1 - vc.q2);
         vc.q3 += VC_QSMOOTH * (vc.q2 - vc.q3);
-        out[i] = 0.0f;
+        out_l[i] = out_r[i] = 0.0f;
     }
     if (vc.nenv < VC_TINY)
         vc.nenv = 0.0f;
@@ -115,6 +142,7 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
     for (k = 0; k < VB; k++) {
         vband_t *b = &vc.b[k];
         float r = vc_exp_small(-6.2831853f * VC_FC[k] / (q * VC_FS));
+        float gl = k & 1u ? far : comp, gr = k & 1u ? comp : far;   /* k even: band 1, 3, .. (odd): left */
         float g1 = 1.0f - r, c1 = r * VC_2COS[k], c2 = -r * r;
         float mx1 = b->mx1, mx2 = b->mx2, my1 = b->my1, my2 = b->my2;
         float cx1 = b->cx1, cx2 = b->cx2, cy1 = b->cy1, cy2 = b->cy2;
@@ -139,7 +167,8 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
             d = p - dx1 + VC_DC * dy1;
             dx1 = p;
             dy1 = d;
-            out[i] += d;
+            out_l[i] += d * gl;
+            out_r[i] += d * gr;
         }
         if (vc_abs(my1) < VC_TINY && vc_abs(my2) < VC_TINY)
             my1 = my2 = 0.0f;

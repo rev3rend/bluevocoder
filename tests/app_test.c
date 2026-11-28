@@ -319,8 +319,22 @@ static void vocoder(void)
     run(FS / 2u);
     host_render(buf, 8192);
     check("a voice and a chord: the vocoder sounds", peak(buf, 8192, 2) > 1000);
-    check("  out: left = right (mono)", buf[2000] == buf[2001] && buf[9001] == buf[9000]);
-    check("  the host gets the same at unity (MASTER 256)", buf[2u * 8191u] == snd.echo[2u * 31u]);
+    check("  spread 0: left = right (mono)", buf[2000] == buf[2001] && buf[9001] == buf[9000]);
+    host_turn(EN_K4, 100);
+    host_frame();
+    check("KNOB 4: spread 1.00, shown", vc.k_spread == 100 && !strcmp(ui.msg, "SPREAD 1.00 \xB7 ODD L, EVEN R"));
+    host_render(buf, 8192);
+    {
+        uint32_t d = 0;
+        for (i = 0; i < 8192u; i++)
+            d += buf[2u * i] != buf[2u * i + 1u];
+        check("  spread 1: left and right differ", d > 4000u);
+    }
+    host_turn(EN_K4, -100);
+    host_frame();
+    check("KNOB 4 back: spread 0.00 \xB7 MONO", vc.k_spread == 0 && !strcmp(ui.msg, "SPREAD 0.00 \xB7 MONO"));
+    host_render(buf, 2048);
+    check("  the host gets the same at unity (MASTER 256)", buf[2u * 2047u] == snd.echo[2u * 31u]);
     snd.master_q8 = 64;
     host_render(buf, CTL);
     check("  MASTER at a quarter: the speaker a quarter, the host unity",
@@ -407,7 +421,7 @@ static void screen(void)
     rx.streaming = 1;
     sim.on = 1;
     vc.freeze = 1;
-    vc.k_res = vc.k_gain = vc.k_noise = 100;
+    vc.k_res = vc.k_gain = vc.k_noise = vc.k_spread = 100;
     syn.sounding = 16;
     syn.octave = -3;
     audio_cpu_q8 = 255;

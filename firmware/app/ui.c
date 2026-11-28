@@ -3,7 +3,7 @@
 /* The panel (docs/SPEC.md "v0.2"): one page under a top bar and above a footer: the stream from the host, the
  * modulator's meter, the 16 bands' envelopes as bars (held while frozen), res / gain / noise, FREEZE, the voices,
  * the octave, the audio load, the output's meter.
- *   KNOB 1 res, KNOB 2 gain, KNOB 3 noise (0 .. 1 in steps of 0.01; the vocoder maps them onto gen's ranges)
+ *   KNOB 1 res, KNOB 2 gain, KNOB 3 noise, KNOB 4 spread (0 .. 1 in steps of 0.01; the vocoder maps them)
  *   REC the freeze (toggle, its LED lit while frozen); OCT- / OCT+ the keys' octave; EDIT the counters to zero
  *   HOME held in the first seconds after power-on: the plain MIDI device (a way to the update path)
  *   MASTER the internal output's level
@@ -193,7 +193,7 @@ static void draw_foot(uint32_t a)
     cv_begin(240, FOOT_H, T_BG);
     cv_rect(0, 0, 240, 1, T_LINE);
     cv_text_in(0, CAP_IN(S, FOOT_H) + 1, 240, &AF_S,
-               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : "K1 RES \xB7 K2 GAIN \xB7 K3 NOISE \xB7 REC FREEZE",
+               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : "KNOBS 1-4 \xB7 REC FREEZE \xB7 OCT -/+",
                on ? (ui.msg_warn ? T_ACCENT : T_TEXT) : rx_midi_only ? T_ACCENT : T_DIM, T_BG);
     cv_blit(0, FOOT_Y);
 }
@@ -250,27 +250,28 @@ static uint32_t sig_info(uint32_t k)
     uint32_t h = sig_mix(2166136261u, k);
     switch (k) {
     case R_FROM: return sig_mix(sig_mix(h, rx_state()), drops());
-    case R_PARAMS: return sig_mix(sig_mix(sig_mix(h, vc.k_res), vc.k_gain), vc.k_noise);
+    case R_PARAMS: return sig_mix(sig_mix(sig_mix(sig_mix(h, vc.k_res), vc.k_gain), vc.k_noise), vc.k_spread);
     default:
         return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(h, vc.freeze), syn.sounding), (uint32_t)syn.octave),
                                cpu_pct()), voc_pct());
     }
 }
 
-static void draw_params(void)                    /* three columns: RES, GAIN, NOISE (0 .. 1) */
+static void draw_params(void)                    /* four columns: RES, GAIN, NOISE, SPREAD (0 .. 1): KNOB 1..4 */
 {
-    static const char *const L[3] = {"RES", "GAIN", "NOISE"};
-    uint8_t v[3];
+    static const char *const L[4] = {"RES", "GAIN", "NOISE", "SPREAD"};
+    uint8_t v[4];
     char b[12];
     uint32_t k;
     v[0] = vc.k_res;
     v[1] = vc.k_gain;
     v[2] = vc.k_noise;
+    v[3] = vc.k_spread;
     cv_begin(240, 34, T_BG);
-    for (k = 0; k < 3u; k++) {
-        cv_text_in((int32_t)k * 80, 0, 80, &AF_S, L[k], T_MID, T_BG);
+    for (k = 0; k < 4u; k++) {
+        cv_text_in((int32_t)k * 60, 0, 60, &AF_S, L[k], T_MID, T_BG);
         fix(b, v[k], 100u);
-        cv_text_in((int32_t)k * 80, 15, 80, &AF_M, b, T_THEME, T_BG);
+        cv_text_in((int32_t)k * 60, 15, 60, &AF_M, b, T_THEME, T_BG);
     }
     cv_blit(0, 144);
 }
@@ -392,6 +393,12 @@ static void ui_knobs(void)
     if ((v = knob(EN_K3, vc.k_noise)) != vc.k_noise) {
         vc.k_noise = v;
         fix(cat(b, "NOISE "), v, 100u);
+        msg(b, 0);
+    }
+    if ((v = knob(EN_K4, vc.k_spread)) != vc.k_spread) {
+        vc.k_spread = v;
+        p = fix(cat(b, "SPREAD "), v, 100u);
+        cat(p, v ? (v == 100u ? " \xB7 ODD L, EVEN R" : "") : " \xB7 MONO");
         msg(b, 0);
     }
 }

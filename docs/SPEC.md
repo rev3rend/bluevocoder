@@ -121,7 +121,6 @@ Nothing in v0.1.
   - Keep the USB product name "Blue Vocoder FM-1" (the installers need its "FM-1").
   - A menu option: the modulator from the left channel only, and a sidecar carrier ("program") on the right that
     bypasses the synth.
-  - A "spread" parameter: the bands across the stereo field.
   - `gain` into an overdrive-type stage for more push; the noise perhaps moved into the synth.
   - The carrier synth's envelope and filter; stored settings.
 
@@ -141,8 +140,12 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
   10 samples, down 400).
 - **Controls:** KNOB 1 `res` (Q 15..50, default 15), KNOB 2 `gain` (1..50, default 5), KNOB 3 `noise` (0..1, default
   0), each a 0..1 knob mapped linearly onto gen's range (to be tuned by ear). **REC** toggles the **freeze** (gen's
-  `sw1`: the envelopes held: speak a vowel, hold its shape, play through it), REC's LED lit while frozen. KNOB 4
-  free. MASTER: the internal output's level.
+  `sw1`: the envelopes held: speak a vowel, hold its shape, play through it), REC's LED lit while frozen. MASTER:
+  the internal output's level.
+- **KNOB 4 `spread`** (0..1, added 2026-11-27): 0 mono; towards 1 the odd bands (band 1 = 104.5 Hz) fade out of the
+  right side and the even ones out of the left (1: odd left, even right). The near side at unity, the far side at
+  1 − spread, both × √(2 / (1 + (1 − spread)²)) so the two sides together keep the mono level (+3 dB a side at 1;
+  each side's own level then follows the voice's spectrum).
 - **The synth (test carrier):** a sawtooth, **16 voices**, played by the keys (OCT− / OCT+ shift octaves) and by
   MIDI notes in (any channel); the keys also send their notes out over USB-MIDI. No envelope, no filter: notes on
   and off, with only a band-limited saw (PolyBLEP) and a 2 ms ramp at note-on and -off against clicks. The oldest

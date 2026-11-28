@@ -18,7 +18,8 @@ static void check(const char *what, int ok)
     failed += !ok;
 }
 
-static float car[VSIG_N], mod[VSIG_N], out[VSIG_N];
+static float car[VSIG_N], mod[VSIG_N], out[VSIG_N], outr[VSIG_N], keep_l[VSIG_N], keep_r[VSIG_N], mono0[VSIG_N];
+static float half_l[VSIG_N], half_r[VSIG_N];
 
 static void fresh(double q, double gain, double noise)
 {
@@ -35,7 +36,7 @@ static void run(int freeze_at, uint32_t from, uint32_t to)
     for (i = from; i < to; i += CTL) {
         if (freeze_at >= 0 && (int)i >= freeze_at)
             vc.freeze = 1;
-        vc_process(car + i, mod + i, out + i, CTL);
+        vc_process(car + i, mod + i, out + i, outr + i, CTL);
     }
 }
 
@@ -71,6 +72,74 @@ int main(void)
         snprintf(what, sizeof what, "case %s (Q %.0f, gain %.0f%s): the gen~ export's output, error %.1f dB",
                  CASES[c].name, CASES[c].res, CASES[c].gain, CASES[c].freeze_at >= 0 ? ", freeze midway" : "", db);
         check(what, db < -60.0);
+    }
+
+    /* spread: 0 = mono (both sides the export's output: above, left; here, right too); 1 = odd bands left, even right
+     * (so left + right at 1 = the mono sum); 0.5 = each band at half on its far side */
+    {
+        double e0 = 0, e5 = 0, sum = 0, diff = 0;
+        fresh(30, 5, 0);
+        run(-1, 0, VSIG_N);
+        for (i = 0; i < VSIG_N; i++)
+            e0 += fabs((double)out[i] - outr[i]);
+        check("spread 0: left = right (mono)", e0 == 0.0);
+        memcpy(keep_l, out, sizeof out);         /* (the mono sum) */
+        memcpy(mono0, out, sizeof out);
+        fresh(30, 5, 0);
+        vc.t_spread = 1.0f;
+        run(-1, 0, VSIG_N);
+        for (i = VSIG_SKIP; i < VSIG_N; i++) {   /* (both sides lifted by sqrt 2 at spread 1) */
+            sum += fabs(((double)out[i] + outr[i]) / VC_SPREAD_COMP[100] - keep_l[i]);
+            diff += fabs((double)out[i] - outr[i]);
+        }
+        check("spread 1: left + right = the mono sum x sqrt 2 (odd bands left, even right)",
+              sum < 1e-3 * (VSIG_N - VSIG_SKIP) && fabs(VC_SPREAD_COMP[100] - sqrt(2.0)) < 1e-5);
+        check("spread 1: the sides differ", diff > 10.0);
+        memcpy(keep_r, outr, sizeof outr);
+        memcpy(keep_l, out, sizeof out);         /* (spread 1: L = odd bands, R = even bands) */
+        fresh(30, 5, 0);
+        vc.t_spread = 0.5f;
+        run(-1, 0, VSIG_N);
+        {   /* (keep_l / keep_r: spread 1's sides, each x sqrt 2; at 0.5 each side x comp(0.5)) */
+            double k5 = VC_SPREAD_COMP[50] / VC_SPREAD_COMP[100];
+            for (i = VSIG_SKIP; i < VSIG_N; i++)
+                e5 += fabs((double)out[i] - k5 * (keep_l[i] + 0.5 * keep_r[i])) +
+                      fabs((double)outr[i] - k5 * (keep_r[i] + 0.5 * keep_l[i]));
+        }
+        check("spread 0.5: each side its bands + half of the other side's (x the compensation)",
+              e5 < 1e-3 * (VSIG_N - VSIG_SKIP));
+        memcpy(half_l, out, sizeof out);
+        memcpy(half_r, outr, sizeof outr);
+        {   /* the level at spread 0.5 and 1 against the mono output (the compensation) */
+            double m0 = 0, l1 = 0, r1 = 0, l5 = 0, r5 = 0;
+            for (i = VSIG_SKIP; i < VSIG_N; i++) {   /* (the runs themselves: spread 0, 1, 0.5) */
+                double mono = mono0[i], hl = half_l[i], hr = half_r[i];
+                m0 += mono * mono;
+                l1 += (double)keep_l[i] * keep_l[i];
+                r1 += (double)keep_r[i] * keep_r[i];
+                l5 += hl * hl;
+                r5 += hr * hr;
+            }
+            /* (each side's own level follows the voice's spectrum: this one's energy sits in a few bands; what
+             * the compensation holds is the two sides together, against two mono sides) */
+            snprintf(what, sizeof what, "spread level (L + R against mono): 1 %+.1f dB, 0.5 %+.1f dB (sides %+.1f %+.1f)",
+                     10 * log10((l1 + r1) / (2 * m0)), 10 * log10((l5 + r5) / (2 * m0)), 10 * log10(l1 / m0),
+                     10 * log10(r1 / m0));
+            check(what, fabs(10 * log10((l1 + r1) / (2 * m0))) < 1.0 && fabs(10 * log10((l5 + r5) / (2 * m0))) < 1.0);
+        }
+        {   /* which bands go where: a modulator at 452 Hz (band 6: even) at spread 1 lands on the right */
+            double l = 0, r = 0;
+            for (i = 0; i < VSIG_N; i++)
+                mod[i] = (float)(0.3 * sin(VSIG_TWOPI * 452.0 * i / VSIG_SR));
+            fresh(50, 5, 0);
+            vc.t_spread = 1.0f;
+            run(-1, 0, VSIG_N);
+            for (i = VSIG_SKIP; i < VSIG_N; i++)
+                l += (double)out[i] * out[i], r += (double)outr[i] * outr[i];
+            check("spread 1, a voice at 452 Hz (band 6, even): mostly right (> 6 dB)", r > 4.0 * l);
+            for (i = 0; i < VSIG_N; i++)
+                mod[i] = (float)vsig_modulator((int)i);
+        }
     }
 
     /* the freeze: after it, the band envelopes stay as they were, whatever the modulator does */
