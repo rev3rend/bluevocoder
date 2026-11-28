@@ -112,7 +112,7 @@ Nothing in v0.1.
 - **v0.1 (this):** USB audio in and out, echoed. **Installed and working (2026-11-27):** macOS lists the device's
   audio input and output; no dropouts; the CLOCK reads a few hundred ppm negative (the FM-1's clock faster than
   the Mac's, as expected). The Max patch measures a round trip of 800..1200 samples with a 32-sample I/O vector
-  (~700..1100 samples, 16..25 ms, beyond the Mac's own two vectors). Then: renamed "Blue Vocoder FM-1".
+  (~700..1100 samples, 16..25 ms, beyond the Mac's own two vectors). Then: renamed "Blue Vocoder FM-1" (installed: macOS shows the new name).
 - **Then:** the vocoder: the author's DSP algorithm, the carrier polysynth, controls, presets: specified with the
   author against what v0.1 measured. Already asked for (2026-11-27):
   - **Output routing:** internal (the speaker, or the headphone jack when headphones are in: the FM-1 mutes its
