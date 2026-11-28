@@ -1,16 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The audio ISR's part (docs/SPEC.md "v0.2"): MIDI in to the synth, the synth (synth.c) as the carrier, the USB
- * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread), then the output: to the speaker and the
- * headphones at the MASTER level, and back to the host over USB at unity. A fixed make-up gain and a soft clip at
- * the end (the vocoder's level depends on the voice and the bands; tuned by ear later). */
+/* The audio ISR's part (docs/SPEC.md "v0.3"): MIDI in to the synth, the synth (synth.c) as the carrier, the USB
+ * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread), the reverb (fx.c),
+ * a fixed make-up gain and a soft clip, then the output as GLOBAL's OUTPUT routes it: INTERNAL (the speaker and the
+ * headphones, at the MASTER level), USB (back to the host, at unity), or BOTH. */
 #define IABS(x) ((x) < 0 ? -(x) : (x))
 #define MAKEUP 2.0f              /* the vocoder's output x this, then the soft clip (gen's output: ~0.1 .. 0.4) */
 enum { PK_MOD, PK_CAR, PK_OUT, NPK };
 
 static struct {
     int32_t in[2u * CTL];        /* the host's block (stereo Q15) */
-    int32_t car[CTL];            /* the synth's block (Q15 scale) */
+    float car[CTL];              /* the synth's block (float, about -1 .. 1) */
+    int32_t car_pk;              /* its peak this block, Q15 (snd_vocode: floats stay in FPU code) */
     int32_t echo[2u * CTL];      /* the output, as it goes back to the host (Q15) */
     uint32_t blocks;             /* blocks since boot: every HALF_FRAMES / CTL-th starts a half buffer */
     int32_t pk_acc[NPK];
@@ -37,6 +38,8 @@ static __attribute__((noinline)) void snd_voc_load(void)   /* a half's start: th
 }
 
 static int32_t sat16(int32_t s) { return s > 32767 ? 32767 : s < -32767 ? -32767 : s; }
+enum { OUT_INTERNAL, OUT_USB, OUT_BOTH };        /* prm[P_OUT] (params.c OUT_N) */
+
 
 static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5, tanh-like to 1 (rational fit) */
 {
@@ -50,16 +53,20 @@ static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5
     return z < 0.0f ? -y : y;
 }
 
-/* the carrier and the modulator to float, the vocoder, the output back to Q15 (mono into echo, both sides) */
+/* the modulator to float, the vocoder (snd.car is the carrier), the reverb, the output back to Q15 (into echo) */
 static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
 {
-    float car[CTL], mod[CTL], ol[CTL], or_[CTL];
+    float mod[CTL], ol[CTL], or_[CTL];
     uint32_t i, knee = 0;
+    float cpk = 0.0f;
     for (i = 0; i < n; i++) {
-        car[i] = (float)snd.car[i] * (1.0f / 32768.0f);
+        float a = snd.car[i] < 0.0f ? -snd.car[i] : snd.car[i];
+        cpk = a > cpk ? a : cpk;
         mod[i] = (float)(snd.in[2u * i] + snd.in[2u * i + 1u]) * (0.5f / 32768.0f);   /* L + R summed */
     }
-    vc_process(car, mod, ol, or_, n);
+    snd.car_pk = cpk >= 1.0f ? 32767 : (int32_t)(cpk * 32767.0f);
+    vc_process(snd.car, mod, ol, or_, n);
+    fx_block(ol, or_, n);
     for (i = 0; i < n; i++) {
         float yl = ol[i] * MAKEUP, yr = or_[i] * MAKEUP;
         knee += (yl > 0.5f || yl < -0.5f) + (yr > 0.5f || yr < -0.5f);
@@ -83,8 +90,9 @@ static void snd_block(int32_t *out, uint32_t n)
     if (rx.reset_req)
         snd.clips = 0;
     if (snd.stopped == 1u) {                     /* app_audio_stop: the voices end (syn.stop_req), the vocoder */
-        snd.stopped = 2;                         /* goes to silence */
+        snd.stopped = 2;                         /* goes to silence, the reverb's tail too */
         vc_reset();
+        fx_reset();
     }
 #if FM1_HOST
     sim_block(n);
@@ -112,8 +120,10 @@ static void snd_block(int32_t *out, uint32_t n)
             snd.echo[i] = 0;
     for (i = 0; i < NPK; i++)
         pk[i] = snd.pk_acc[i];
+    if (prm[P_OUT] == OUT_USB)                   /* the routing: the speaker gets nothing (MASTER to 0) */
+        master = 0;
     for (i = 0; i < n; i++) {
-        int32_t m = (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = sat16(snd.car[i]);
+        int32_t m = (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = snd.car_pk;
         int32_t el = snd.echo[2u * i], er = snd.echo[2u * i + 1u], e = IABS(el) > IABS(er) ? IABS(el) : IABS(er);
         out[2u * i] = sat16(el * master >> 8);
         out[2u * i + 1u] = sat16(er * master >> 8);
@@ -125,6 +135,9 @@ static void snd_block(int32_t *out, uint32_t n)
         snd.pk_acc[i] = pk[i];
     if (knee && !snd.stopped)
         snd.clips += knee;
+    if (prm[P_OUT] == OUT_INTERNAL)              /* the routing: the host gets silence */
+        for (i = 0; i < 2u * n; i++)
+            snd.echo[i] = 0;
 #if FELUCCA_UAC
     uac_tap(snd.echo, n);                        /* back to the host (usb.c: its ring, fed while the host records) */
 #endif

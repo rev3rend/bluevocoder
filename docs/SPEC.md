@@ -231,6 +231,18 @@ v0.1). The vocoder's page keeps the bands, the meters and the status; the others
 ~70..80 % with the vocoder, USB and the reverb; voices cost only while sounding. Measured in the emulator first,
 then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 
+**Built (2026-11-27), as the code has it:**
+- Oscillators start from silence in the middle of their longer straight segment (the saw side's integral is 0
+  there): no DC step at a note's start (at phase 0 the band-limiting of a narrow segment shifts the integral: a
+  −0.16 offset draining over 0.2 s, a thump through the filter; now within 2 %).
+- ATTACK is the time to the peak (the curve aims at 1.2 and stops at 1); DECAY and RELEASE reach −35 dB in their
+  time. The LFO's VCA: the amplifier = the envelope × (1 − VCA + VCA × the LFO's 0..1), so at 1 a sustained note
+  follows the LFO and the release still ends it.
+- The defaults: oscillator 2 at +6 cents (a slight Jupiter-style beat), MIX 0.5, the filter open, ADSR 1 ms /
+  70 ms / 1 / 90 ms, LFO 1 Hz sine at 0, arp up 1/16 1 octave 50 % at 120 BPM, reverb 0.2 / 0.4 / 0.5, output BOTH.
+- Reverb lines 1031, 1153, 1301, 1489 samples (23..34 ms), allpasses 241 and 83; 20 KB of pool.
+- The settings record: a version byte, then every parameter (33 bytes).
+
 ## Before the first install
 
 v0.1 has never run on an FM-1, and it changes the USB code the update path lives in.

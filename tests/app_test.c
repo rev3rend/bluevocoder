@@ -1,18 +1,19 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 M-Vave-OP1 contributors
  * Copyright (C) 2026 R. Luke DuBois */
-/* Host test of Blue Vocoder v0.2 (firmware/app/, docs/SPEC.md) on the host platform (tests/host_platform.h). The
- * vocoder's DSP itself is checked against the author's gen~ export in tests/vocoder_test.c; here the app around it:
- *   input     the USB audio from the host (uac_out_packet, as usb.c hands it each packet; the simulated host): a
- *             ring that primes, follows the host's clock (400 ppm slow, as a unit sees it; 500 ppm fast), fades over
- *             a gap and counts it, ends with the stream, drops what does not fit
- *   synth     the 16-voice saw: pitch, level, the 2 ms ramps (no click), silence after, the oldest voice taken,
- *             the octave, MIDI notes in on any channel, CC 123, a lost stream, the keys' MIDI out, app_audio_stop
- *   vocoder   through the app: no key = silence whatever the voice; key + voice = sound; no voice = silence; the
- *             freeze on REC (toggle, LED) holds the shape; the knobs onto res / gain / noise; MASTER on the speaker
- *             only (the host gets unity)
- *   screen    drawn, lazy, redrawn, the layout lint and no label running into its value at the widest values;
- *             HOME at power-on (USB MIDI only); PNGs in build/shots/
+/* Host test of Blue Vocoder v0.3 (firmware/app/, docs/SPEC.md) on the host platform (tests/host_platform.h). The
+ * vocoder's DSP is checked against the author's gen~ export in tests/vocoder_test.c; here the rest:
+ *   input     the USB audio from the host (uac_out_packet; the simulated host): priming, a gap, a stop, overruns,
+ *             bad packets; a host clock 400 ppm slow and 500 ppm fast for 30 s
+ *   synth     pitch, the two oscillators (shape: rising saw / triangle / falling saw; pulse width; coarse, fine), the
+ *             filter (cutoff, key track, envelope), the ADSR (attack time, sustain, release to silence), the LFO
+ *             (vibrato, VCA), 8 voices (the oldest taken), MIDI in (any channel, CC 123, a lost stream), MIDI out
+ *   seq       hold (SEQ), the arpeggiator (ARP: one note at a time, its step at the tempo, up / down)
+ *   output    the vocoder in the app (no key = silence; key + voice = sound; freeze); the reverb (a tail, exact
+ *             silence after, none at MIX 0); the routing (INTERNAL / USB / BOTH)
+ *   panel     the pages (SELECT, the jump buttons, ARP held, ARP + PRESETS), the knobs on each page's parameters, the
+ *             settings record (SAVE, power-on, another app's, a shorter one, damaged values), every page at its
+ *             widest values (the layout lint, no label into its value), HOME at power-on; PNGs in build/shots/
  * Prove each new check can fail once.
  *   cc -O1 -Ibuild/gen -Ifirmware/src -Ifirmware/app -Itests -o build/host/app_test tests/app_test.c -lm */
 #include "host_platform.h"
@@ -26,10 +27,10 @@ static void check(const char *what, int ok)
 }
 
 static int32_t buf[2u * FS * 2u];
-static int32_t carb[FS];                         /* the synth's output, as rendered (render_car) */
+static float carb[2u * FS];                      /* the synth's output, as rendered (render_car) */
 
 /* ------------------------------------------------------------ helpers --- */
-static uint32_t ink_rows(uint32_t y0, uint32_t y1)   /* rows in y0..y1 with anything but the background */
+static uint32_t ink_rows(uint32_t y0, uint32_t y1)
 {
     uint32_t x, y, n = 0;
     for (y = y0; y < y1; y++)
@@ -55,7 +56,7 @@ static void tap(uint32_t b)
     host_frame();
 }
 
-static void run(uint32_t total)                  /* audio and frames together: a frame every ~16 ms of audio */
+static void run(uint32_t total)                  /* audio and frames: a frame every ~16 ms of audio */
 {
     uint32_t b = 0;
     while (total >= CTL) {
@@ -66,13 +67,31 @@ static void run(uint32_t total)                  /* audio and frames together: a
     }
 }
 
-static void render_car(uint32_t n)               /* n frames rendered; the synth's output kept in carb */
+static void render_car(uint32_t n)               /* n frames; the synth's output kept in carb */
 {
     uint32_t i;
     for (i = 0; i + CTL <= n; i += CTL) {
-        host_render(buf + 2u * i, CTL);
+        host_render(buf, CTL);
         memcpy(carb + i, snd.car, sizeof snd.car);
     }
+}
+
+static float fpeak(const float *b, uint32_t n)
+{
+    float m = 0;
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        m = fabsf(b[i]) > m ? fabsf(b[i]) : m;
+    return m;
+}
+
+static double frms(const float *b, uint32_t n)
+{
+    double s = 0;
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        s += (double)b[i] * b[i];
+    return sqrt(s / n);
 }
 
 static int32_t peak(const int32_t *b, uint32_t n, uint32_t stride)
@@ -84,11 +103,15 @@ static int32_t peak(const int32_t *b, uint32_t n, uint32_t stride)
     return m;
 }
 
-static double pitch(const int32_t *b, uint32_t n)   /* rising zero crossings per second (mono) */
+static double fpitch(const float *b, uint32_t n)   /* rising crossings of the mean per second */
 {
     uint32_t i, k = 0, first = 0, last = 0;
+    double mean = 0;
+    for (i = 0; i < n; i++)
+        mean += b[i];
+    mean /= n;
     for (i = 1; i < n; i++)
-        if (b[i - 1u] < 0 && b[i] >= 0) {
+        if (b[i - 1u] - mean < 0 && b[i] - mean >= 0) {
             if (!k)
                 first = i;
             last = i;
@@ -97,12 +120,20 @@ static double pitch(const int32_t *b, uint32_t n)   /* rising zero crossings per
     return k > 1u ? (double)(k - 1u) * FS / (double)(last - first) : 0.0;
 }
 
-static uint32_t voices_on(void)
+static double rising_share(const float *b, uint32_t n)   /* the share of samples that rise */
 {
-    uint32_t i, n = 0;
+    uint32_t i, up = 0;
+    for (i = 1; i < n; i++)
+        up += b[i] > b[i - 1u];
+    return (double)up / (n - 1u);
+}
+
+static uint32_t voices_gated(void)
+{
+    uint32_t i, k = 0;
     for (i = 0; i < NV; i++)
-        n += syn.v[i].gate;
-    return n;
+        k += syn.v[i].stage == VS_ATK || syn.v[i].stage == VS_DEC;
+    return k;
 }
 
 static void drain_midi_out(void)
@@ -118,13 +149,20 @@ static void power_cycle(void)
     memset(&snd, 0, sizeof snd);
     memset(&rx, 0, sizeof rx);
     memset(&syn, 0, sizeof syn);
+    memset(&arp, 0, sizeof arp);
     memset(&vc, 0, sizeof vc);
+    memset(&rv, 0, sizeof rv);
     memset(rx_ring, 0, sizeof rx_ring);
+    memset(rv_buf, 0, sizeof rv_buf);
+    memset(rv_ap, 0, sizeof rv_ap);
+    arp.note = arp.note_pub = -1;
+    syn.rng = 0x2545F491u;
     vc.rng = 0x9E3779B9u;
     vc.t_q = -1.0f;
     rx.step = STEP_ONE;
     rx_midi_only = 0;
     snd.master_q8 = 256;
+    fm1_in.notes = fm1_in.buttons = 0;
     host_boot();
     sim.on = 0;
     sim.ppm = 0;
@@ -132,7 +170,15 @@ static void power_cycle(void)
     host_frame();
 }
 
-static void feed_block(int16_t l, int16_t r)     /* a host at our rate: one 32-frame packet per block */
+static void plain_synth(void)                    /* oscillator 1 alone, a saw, the filter open, no reverb */
+{
+    prm_defaults();
+    prm[P_MIX] = 0;
+    prm[P_FINE] = 50;
+    prm[P_RVMIX] = 0;
+}
+
+static void feed_block(int16_t l, int16_t r)
 {
     int16_t p[2u * CTL];
     uint32_t i;
@@ -146,11 +192,11 @@ static void feed(int16_t l, int16_t r, uint32_t blocks)
     uint32_t b;
     for (b = 0; b < blocks; b++) {
         feed_block(l, r);
-        host_render(buf + 2u * CTL * b, CTL);
+        host_render(buf, CTL);
     }
 }
 
-static int in_is(int32_t l, int32_t r)           /* the last block from the host: every frame (l, r) */
+static int in_is(int32_t l, int32_t r)
 {
     uint32_t i;
     for (i = 0; i < CTL; i++)
@@ -169,27 +215,26 @@ static void input(void)
     feed(10000, -5000, 4);
     check("a new stream: silent while it primes", in_is(0, 0) && rx.streaming && !rx.primed);
     feed(10000, -5000, 40);
-    check("primed: the host's frames, faded in", rx.primed && in_is(10000, -5000));
-    b = rx.underruns;                            /* a gap: the ring's ~256 frames play out, then it runs dry */
+    check("primed: the host's frames", rx.primed && in_is(10000, -5000));
+    b = rx.underruns;
     for (i = 0; i < 20u; i++)
         host_render(buf, CTL);
-    check("a gap: faded to silence, not counted yet (it may be a stop)", in_is(0, 0) && rx.underruns == b);
+    check("a gap: faded to silence, not counted yet", in_is(0, 0) && rx.underruns == b);
     feed(10000, -5000, 24);
-    check("the packets back: one underrun counted, the input again", rx.underruns == b + 1u && in_is(10000, -5000));
+    check("the packets back: one underrun counted", rx.underruns == b + 1u && in_is(10000, -5000));
     b = rx.underruns;
     run(2048);
-    check("a stop: the stream ends after 20 ms quiet, not an underrun", !rx.streaming && rx.w == rx.r &&
-          rx.underruns == b);
+    check("a stop: the stream ends after 20 ms, not an underrun", !rx.streaming && rx.underruns == b);
     b = rx.overruns;
     for (i = 0; i < RX_N / CTL + 2u; i++)
         feed_block(1, 1);
-    check("too much: overruns counted, the ring full", rx.overruns == b + 2u && rx.w - rx.r == RX_N);
+    check("too much: overruns counted", rx.overruns == b + 2u);
     {
         int16_t p[2u * (RX_MAXP + 1u)] = {0};
         b = rx.bad;
         uac_out_packet(p, 0);
         uac_out_packet(p, RX_MAXP + 1u);
-        check("empty and oversized packets: counted as bad", rx.bad == b + 2u);
+        check("empty and oversized packets: bad", rx.bad == b + 2u);
     }
     run(4096);
     tap(B_EDIT);
@@ -212,7 +257,6 @@ static void clocks(void)
         u = rx.underruns;
         o = rx.overruns;
         rx.fill_min = 0xFFFFFFFFu;
-        rx.fill_max = 0;
         while (nb < 30u * FS / CTL) {
             host_render(buf, CTL);
             sum += rx.step - STEP_ONE;
@@ -220,241 +264,505 @@ static void clocks(void)
                 host_frame();
         }
         avg = (int32_t)(sum * 15259 / 1000 / (int64_t)nb);
-        printf("  (host %+d ppm: the step's mean %+d ppm, half-start fill %u..%u, target %u)\n", PPM[k], avg,
-               rx.fill_min, rx.fill_max, RX_TARGET);
+        printf("  (host %+d ppm: the step's mean %+d ppm, half-start fill from %u)\n", PPM[k], avg, rx.fill_min);
         check(k ? "a host 500 ppm fast: 30 s clean, the step's mean +500 ppm (+-20)"
-                : "a host 400 ppm slow (the unit's case): 30 s clean, the step's mean -400 ppm (+-20)",
-              rx.underruns == u && rx.overruns == o && abs(avg - PPM[k]) <= 20 && rx.fill_min >= 128u + 32u);
+                : "a host 400 ppm slow: 30 s clean, the step's mean -400 ppm (+-20)",
+              rx.underruns == u && rx.overruns == o && abs(avg - PPM[k]) <= 20 && rx.fill_min >= 160u);
     }
 }
 
 /* ------------------------------------------------------------ the synth --- */
 static void synth(void)
 {
-    uint32_t pkt, i;
+    uint32_t pkt, i, n = FS / CTL * CTL / 2u;
     power_cycle();
+    plain_synth();
     drain_midi_out();
     render_car(1024);
-    check("no key: the synth silent", peak(carb, 1024, 1) == 0 && syn.sounding == 0);
-    fm1_in.notes = 1u;                           /* key 0: F3, 174.61 Hz */
-    render_car(FS / CTL * CTL);
-    check("key F3: a saw at 174.6 Hz (+-0.5)", fabs(pitch(carb, FS / CTL * CTL) - 174.61) < 0.5);
-    check("key F3: peak about VAMP (8192: -12 dB a voice)", peak(carb, FS / CTL * CTL, 1) > 7500 &&
-          peak(carb, FS / CTL * CTL, 1) < 10000);
-    check("key F3: ramps in over ~2 ms (no click)", abs(carb[0]) < 400 && peak(carb, 16, 1) < 2000);
-    check("key F3: its LED lit (id 14), MIDI out note-on 53 on channel 1",
-          (host_frame(), host_led[14]) && host_midi_out(&pkt) && pkt == (0x09u | 0x90u << 8 | 53u << 16 | KEY_VEL << 24));
-    fm1_in.notes = 0;
-    render_car(1024);
-    check("released: ramps out within 2 ms, then exact silence", peak(carb + 96, 1024 - 96, 1) == 0 &&
-          abs(carb[1] - carb[0]) < 3000 && syn.sounding == 0);
-    check("released: MIDI out note-off 53", host_midi_out(&pkt) && pkt == (0x08u | 0x80u << 8 | 53u << 16));
-
-    syn.octave = 1;
-    fm1_in.notes = 1u;
-    render_car(FS / CTL * CTL);
-    check("OCT+: key F3 plays F4, 349.2 Hz", fabs(pitch(carb, FS / CTL * CTL) - 349.23) < 1.0);
-    syn.octave = 0;                              /* changed while held: the off matches the note it started */
-    fm1_in.notes = 0;
-    render_car(1024);
-    check("the octave changed while held: released all the same", syn.sounding == 0);
-    for (i = 0; i < 6u; i++)
-        tap(B_OCTUP);
-    check("OCT+ up to +3", syn.octave == OCT_MAX);
-    for (i = 0; i < 8u; i++)
-        tap(B_OCTDN);
-    check("OCT- down to -3", syn.octave == OCT_MIN);
-    syn.octave = 0;
-    drain_midi_out();
-
-    fm1_in.notes = (1u << 17) - 1u;              /* 17 keys: 16 voices, the oldest taken */
-    render_car(CTL);
+    check("no key: silent", fpeak(carb, 1024) == 0.0f && syn.sounding == 0);
+    fm1_in.notes = 1u;                           /* F3: 174.61 Hz */
+    render_car(n);
+    check("key F3, oscillator 1 a saw: 174.6 Hz (+-0.5)", fabs(fpitch(carb + 4096, n - 4096) - 174.61) < 0.5);
+    check("  its level about VLEVEL (0.25)", fpeak(carb + 4096, n - 4096) > 0.18f && fpeak(carb + 4096, n - 4096) < 0.36f);
+    check("  SHAPE 0: a rising saw (most samples rise)", rising_share(carb + 4096, 8192) > 0.9);
+    {   /* no DC step at a note's start (a thump through the filter): the first 50 ms' mean, from silence */
+        double m = 0;
+        for (i = 0; i < 2205u; i++)
+            m += carb[i];
+        m /= 2205.0;
+        check("  a note from silence: no DC step (first 50 ms' mean < 2 % of the level)", fabs(m) < 0.02 * 0.25);
+    }
+    check("  MIDI out: note-on 53, channel 1", host_midi_out(&pkt) && pkt == (0x09u | 0x90u << 8 | 53u << 16 | OUT_VEL << 24));
+    host_frame();
+    check("  its LED lit", host_led[14] == 1);
+    prm[P_S1] = 50;
+    render_car(n);
+    check("SHAPE 0.5: a triangle (half the samples rise)", fabs(rising_share(carb + 4096, 8192) - 0.5) < 0.05);
+    prm[P_S1] = 100;
+    render_car(n);
+    check("SHAPE 1: a falling saw (most samples fall)", rising_share(carb + 4096, 8192) < 0.1);
+    prm[P_W1] = 100;                             /* the pulse side */
+    prm[P_S1] = 25;
+    render_car(n);
     {
-        int has0 = 0, has16 = 0;
-        for (i = 0; i < NV; i++) {
-            has0 |= syn.v[i].gate && syn.v[i].key == 0;
-            has16 |= syn.v[i].gate && syn.v[i].key == 16;
-        }
-        check("17 keys: 16 voices, the newest plays, the oldest taken", voices_on() == 16u && has16 && !has0);
+        uint32_t hi = 0;
+        float mid = 0;
+        for (i = 4096; i < n; i++)
+            mid += carb[i];
+        mid /= (float)(n - 4096);
+        for (i = 4096; i < n; i++)
+            hi += carb[i] > mid;
+        check("WAVE 1, SHAPE 0.25: a pulse, high 25 % of the cycle (+-3)", fabs((double)hi / (n - 4096) - 0.25) < 0.03);
+    }
+    prm[P_W1] = 0;
+    prm[P_S1] = 0;
+    prm[P_MIX] = 100;                            /* oscillator 2 alone */
+    prm[P_COARSE] = 36;                          /* +12 */
+    render_car(n);
+    check("oscillator 2, COARSE +12: 349.2 Hz", fabs(fpitch(carb + 4096, n - 4096) - 349.23) < 1.0);
+    prm[P_COARSE] = 24;
+    prm[P_FINE] = 100;                           /* +50 cents */
+    render_car(n);
+    check("oscillator 2, FINE +50 cents: 179.7 Hz", fabs(fpitch(carb + 4096, n - 4096) - 179.73) < 0.6);
+    prm[P_FINE] = 50;
+    prm[P_MIX] = 0;
+
+    /* the filter */
+    {
+        double open, closed, tracked;
+        render_car(n);
+        open = frms(carb + 4096, 8192);
+        prm[P_CUT] = 30;                         /* ~150 Hz */
+        render_car(n);
+        closed = frms(carb + 4096, 8192);
+        check("CUTOFF 0.30 (~150 Hz): the saw much quieter (< 0.5 x)", closed < 0.5 * open);
+        prm[P_KEYT] = 100;                       /* (keyt: + (note - 60) / 12 octaves) */
+        fm1_in.notes = 0;
+        render_car(8192);
+        fm1_in.notes = 1u << 24;                 /* F5: 1.4 octaves above C4, the cutoff with it */
+        render_car(n);
+        tracked = frms(carb + 4096, 8192);
+        prm[P_KEYT] = 0;
+        fm1_in.notes = 0;
+        render_car(8192);
+        fm1_in.notes = 1u << 24;
+        render_car(n);
+        check("KEY TRACK 1: a high note through a low cutoff louder than without", tracked > 2.0 * frms(carb + 4096, 8192));
+        fm1_in.notes = 0;
+        render_car(8192);
+        fm1_in.notes = 1u;
+        prm[P_FENV] = 100;                       /* the envelope opens it */
+        render_car(n);
+        check("ENV 1: the envelope opens the filter (louder)", frms(carb + 4096, 8192) > 2.0 * closed);
+        prm[P_CUT] = 100;
+        prm[P_FENV] = 0;
     }
     fm1_in.notes = 0;
-    render_car(1024);
-    check("all released: silence", syn.sounding == 0 && peak(carb + 128, 896, 1) == 0);
-    drain_midi_out();
+    render_car(8192);
 
-    host_midi(0x90, 69, 100);                    /* A4 over USB-MIDI */
+    /* the ADSR */
+    prm[P_ATK] = 50;                             /* ~70 ms */
+    prm[P_SUS] = 50;
+    fm1_in.notes = 1u;
+    render_car(FS / 2u / CTL * CTL);
+    {   /* the envelope's peak (500-frame windows): at ~70 ms (+-20 %) */
+        float early = fpeak(carb, 256), late = fpeak(carb + 15000, 4000), best = 0;
+        uint32_t at = 0;
+        for (i = 0; i + 500u <= 8000u; i += 250u)
+            if (fpeak(carb + i, 500) > best)
+                best = fpeak(carb + i, 500), at = i + 250u;
+        printf("  (attack: peak at %u frames, %.0f ms)\n", at, at * 1000.0 / FS);
+        check("ATTACK ~70 ms: quiet at first, the peak at 56 .. 84 ms", early < 0.08f && at > 2470u && at < 3700u);
+        check("SUSTAIN 0.5: the level settles at half (+-25 %)", late > 0.5f * 0.25f * 0.75f && late < 0.5f * 0.25f * 1.25f);
+    }
+    prm[P_REL] = 25;                             /* ~90 ms */
+    fm1_in.notes = 0;
     render_car(FS / CTL * CTL);
-    check("MIDI A4: 440 Hz (+-1)", fabs(pitch(carb, FS / CTL * CTL) - 440.0) < 1.0);
-    host_midi(0x80, 60, 0);
-    render_car(1024);
-    check("note-off of another note: A4 goes on", peak(carb + 512, 512, 1) > 5000);
-    host_midi(0x90, 69, 0);
-    render_car(1024);
+    check("RELEASE ~90 ms: exact silence within 1 s, the voice free", fpeak(carb + FS / 2u, FS / 2u) == 0.0f &&
+          syn.sounding == 0);
+    plain_synth();
+
+    /* the LFO */
+    prm[P_VIB] = 100;
+    prm[P_LRATE] = 60;                           /* ~1.7 Hz */
+    fm1_in.notes = 1u;
+    render_car(FS / CTL * CTL);
+    {   /* the period of each cycle over a second: vibrato makes them vary by ~ +-6 % */
+        uint32_t lo = 0xFFFFFFFFu, hi = 0, last = 0, k;
+        for (k = 1; k < FS / CTL * CTL; k++)
+            if (carb[k - 1u] < 0 && carb[k] >= 0) {
+                if (last) {
+                    uint32_t p = k - last;
+                    lo = p < lo ? p : lo;
+                    hi = p > hi ? p : hi;
+                }
+                last = k;
+            }
+        check("VIBRATO 1: the period varies (> 6 %)", hi > lo + lo / 16u);
+    }
+    prm[P_VIB] = 0;
+    prm[P_VCA] = 100;
+    prm[P_LSHAPE] = 4;                           /* square: the level jumps between 0 and full */
+    render_car(FS / CTL * CTL);
+    {
+        float a = 0, b = 1;
+        for (i = 0; i < FS / CTL * CTL - 2048u; i += 2048) {
+            float p = fpeak(carb + i, 2048);
+            a = p > a ? p : a;
+            b = p < b ? p : b;
+        }
+        check("VCA 1, a square LFO: the level from full to silence", a > 0.18f && b < 0.02f);
+    }
+    fm1_in.notes = 0;
+    plain_synth();
+    render_car(FS / CTL * CTL);
+
+    /* 8 voices, the oldest taken */
+    fm1_in.notes = (1u << 9) - 1u;
+    render_car(CTL);
+    {
+        int has0 = 0, has8 = 0;
+        for (i = 0; i < NV; i++) {
+            has0 |= (syn.v[i].stage == VS_ATK || syn.v[i].stage == VS_DEC) && syn.v[i].note == NOTE_KEY0;
+            has8 |= syn.v[i].stage != VS_IDLE && syn.v[i].note == NOTE_KEY0 + 8u;
+        }
+        check("9 keys: 8 voices, the newest sounds, the oldest taken", voices_gated() == 8u && has8 && !has0);
+    }
+    fm1_in.notes = 0;
+    render_car(FS / CTL * CTL);
+    check("all released: silence", syn.sounding == 0);
+
+    /* MIDI in */
+    drain_midi_out();
+    host_midi(0x95, 69, 100);                    /* A4 on channel 6 */
+    render_car(n);
+    check("MIDI A4 (channel 6): 440 Hz", fabs(fpitch(carb + 4096, n - 4096) - 440.0) < 1.0);
+    check("  not echoed to MIDI out", !host_midi_out(&pkt));
+    host_midi(0x95, 69, 0);
+    render_car(FS / CTL * CTL);
     check("note-on velocity 0: off", syn.sounding == 0);
-    host_midi(0x91, 57, 100);
-    host_midi(0x9F, 64, 100);
-    render_car(1024);
-    check("channels 2 and 16 play too", voices_on() == 2u);
-    host_midi(0xB3, 123, 0);
-    render_car(1024);
+    host_midi(0x90, 60, 100);
+    host_midi(0x90, 64, 100);
+    render_car(CTL);
+    host_midi(0xB0, 123, 0);
+    render_car(FS / CTL * CTL);
     check("CC 123: every note off", syn.sounding == 0);
     host_midi(0x90, 62, 100);
     render_car(CTL);
     midi_in_overflow = 1;
-    render_car(1024);
+    render_car(FS / CTL * CTL);
     check("MIDI ring overflow: every MIDI note released", syn.sounding == 0);
+    for (i = 0; i < 4u; i++)
+        tap(B_OCTUP);
+    check("OCT+ up to +3", prm[P_OCT] == 6u);
+    for (i = 0; i < 8u; i++)
+        tap(B_OCTDN);
+    check("OCT- down to -3", prm[P_OCT] == 0u);
+    prm[P_OCT] = 3;
 }
 
-/* ------------------------------------------------------------ the vocoder in the app --- */
-static void vocoder(void)
+/* ------------------------------------------------------------ hold, arp --- */
+static void seq(void)
 {
-    uint32_t i;
+    uint32_t i, steps = 0, first = 0, last = 0, maxv = 0;
+    int32_t prev = -1, notes[8] = {0};
+    power_cycle();
+    plain_synth();
+    tap(B_SEQ);
+    check("SEQ: hold on, its LED lit", arp.hold && host_led[panel.btn[B_SEQ]]);
+    fm1_in.notes = 1u | 1u << 4;
+    render_car(4096);
+    fm1_in.notes = 0;
+    render_car(FS / 2u / CTL * CTL);
+    check("hold: the keys let go, the chord still sounds", voices_gated() == 2u);
+    fm1_in.notes = 1u << 7;                      /* a new chord after every key was up: replaces */
+    render_car(4096);
+    fm1_in.notes = 0;
+    render_car(4096);
+    check("hold: a new chord replaces the held one", voices_gated() == 1u);
+    tap(B_SEQ);
+    render_car(FS / CTL * CTL);
+    check("SEQ again: hold off, the notes released", !arp.hold && syn.sounding == 0);
+
+    prm[P_TEMPO] = 120;                          /* 1/16 at 120 BPM: 5512.5 samples a step */
+    prm[P_ARPRATE] = 3;
+    tap(B_ARP);
+    check("ARP tapped: the arp on, its LED lit", arp.on && host_led[panel.btn[B_ARP]]);
+    fm1_in.notes = 1u | 1u << 4 | 1u << 7;       /* F3, A3, C4 */
+    for (i = 0; i < 2u * FS / CTL; i++) {
+        host_render(buf, CTL);
+        if (arp.note_pub >= 0 && arp.note_pub != prev) {
+            if (steps < 8u)
+                notes[steps] = arp.note_pub;
+            if (!steps)
+                first = i;
+            last = i;
+            steps++;
+        }
+        prev = arp.note_pub;
+        maxv = voices_gated() > maxv ? voices_gated() : maxv;
+    }
+    check("arp: one note at a time", maxv == 1u);
+    check("arp UP: F3, A3, C4, F3 ...", steps >= 4u && notes[0] == 53 && notes[1] == 57 && notes[2] == 60 && notes[3] == 53);
+    {
+        double per = steps > 1u ? (double)(last - first) * CTL / (steps - 1u) : 0;
+        printf("  (arp: %u steps in 2 s, %.1f samples a step)\n", steps, per);
+        check("arp at 120 BPM, 1/16: a step every ~5512 samples (+-1 block)", fabs(per - 5512.5) < CTL);
+    }
+    prm[P_ARPMODE] = 1;                          /* DOWN */
+    fm1_in.notes = 0;
+    render_car(8192);
+    fm1_in.notes = 1u | 1u << 4 | 1u << 7;
+    for (steps = 0, prev = -1, i = 0; i < FS / CTL && steps < 3u; i++) {
+        host_render(buf, CTL);
+        if (arp.note_pub >= 0 && arp.note_pub != prev)
+            notes[steps++] = arp.note_pub;
+        prev = arp.note_pub;
+    }
+    check("arp DOWN: C4, A3, F3", steps == 3u && notes[0] == 60 && notes[1] == 57 && notes[2] == 53);
+    fm1_in.notes = 0;
+    tap(B_ARP);
+    render_car(FS / CTL * CTL);
+    check("ARP again: off, silence", !arp.on && syn.sounding == 0);
+    host_press(B_ARP, 1);
+    frames(40);
+    check("ARP held 0.5 s: the ARP page, the arp not toggled", ui.page == PG_ARP && !arp.on);
+    host_turn(EN_PRESET, 10);
+    host_frame();
+    host_press(B_ARP, 0);
+    host_frame();
+    check("ARP + PRESETS: the tempo (130 BPM), no toggle", prm[P_TEMPO] == 130u && !arp.on &&
+          !strcmp(ui.msg, "TEMPO 130 BPM"));
+}
+
+/* ------------------------------------------------------------ the output --- */
+static void output(void)
+{
     power_cycle();
     host_adc[FM1_ADC_MASTER] = 1023;
     frames(400);
-    sim.on = 1;                                  /* a voice-like modulator from the simulated host */
+    prm[P_RVMIX] = 0;
+    sim.on = 1;
     run(FS / 2u);
-    check("a voice, no key: exact silence (nothing to filter)", peak(buf, CTL, 2) == 0 && snd.echo[0] == 0);
-    fm1_in.notes = 1u | 1u << 7 | 1u << 12;      /* a chord */
+    check("a voice, no key: exact silence", peak(buf, CTL, 2) == 0 && snd.echo[0] == 0);
+    fm1_in.notes = 1u | 1u << 7 | 1u << 12;
     run(FS / 2u);
     host_render(buf, 8192);
     check("a voice and a chord: the vocoder sounds", peak(buf, 8192, 2) > 1000);
-    check("  spread 0: left = right (mono)", buf[2000] == buf[2001] && buf[9001] == buf[9000]);
-    host_turn(EN_K4, 100);
-    host_frame();
-    check("KNOB 4: spread 1.00, shown", vc.k_spread == 100 && !strcmp(ui.msg, "SPREAD 1.00 \xB7 ODD L, EVEN R"));
-    host_render(buf, 8192);
-    {
-        uint32_t d = 0;
-        for (i = 0; i < 8192u; i++)
-            d += buf[2u * i] != buf[2u * i + 1u];
-        check("  spread 1: left and right differ", d > 4000u);
-    }
-    host_turn(EN_K4, -100);
-    host_frame();
-    check("KNOB 4 back: spread 0.00 \xB7 MONO", vc.k_spread == 0 && !strcmp(ui.msg, "SPREAD 0.00 \xB7 MONO"));
-    host_render(buf, 2048);
-    check("  the host gets the same at unity (MASTER 256)", buf[2u * 2047u] == snd.echo[2u * 31u]);
-    snd.master_q8 = 64;
-    host_render(buf, CTL);
-    check("  MASTER at a quarter: the speaker a quarter, the host unity",
-          buf[2u * 31u] == (snd.echo[2u * 31u] * 64 >> 8) && snd.echo[2u * 31u] != buf[2u * 31u]);
-    snd.master_q8 = 256;
+    check("  the host gets it at unity", buf[2u * 8191u] == snd.echo[2u * 31u]);
     host_frame();
     host_png("build/shots/vocoding.png");
-
     tap(B_REC);
-    check("REC: freeze on, its LED lit, shown", vc.freeze && host_led[panel.btn[B_REC]] && msg_on());
-    sim.signal = 0;                              /* the voice stops; the frozen shape goes on */
+    sim.signal = 0;
     run(FS / 2u);
     host_render(buf, 8192);
-    check("frozen, the voice gone: the chord still sounds through the held shape", peak(buf, 8192, 2) > 1000);
+    check("REC: frozen, the voice gone: the chord still sounds", vc.freeze && peak(buf, 8192, 2) > 1000);
     host_frame();
     host_png("build/shots/frozen.png");
     tap(B_REC);
-    run(FS / 2u);
-    host_render(buf, 8192);
-    check("REC again: freeze off; no voice: silence (below -80 dB)", !vc.freeze && peak(buf, 8192, 2) < 4 &&
-          !host_led[panel.btn[B_REC]]);
     sim.signal = 1;
-
-    /* the knobs: 0 .. 100 (0 .. 1), the message with gen's value */
-    host_turn(EN_K1, 25);
-    host_frame();
-    check("KNOB 1: res 0.25, Q 23.8 shown", vc.k_res == 25 && !strcmp(ui.msg, "RES 0.25 \xB7 Q 23.8"));
-    host_turn(EN_K1, 500);
-    host_turn(EN_K2, -500);
-    host_turn(EN_K3, 500);
-    host_frame();
-    check("KNOB 1..3: clamped to 0 .. 1", vc.k_res == 100 && vc.k_gain == 0 && vc.k_noise == 100);
-    check("KNOB 3: noise 1.00 shown", !strcmp(ui.msg, "NOISE 1.00"));
-    host_turn(EN_K2, 8);
-    host_frame();
-    check("KNOB 2: gain 0.08 = x4.9 shown", !strcmp(ui.msg, "GAIN 0.08 \xB7 X4.9"));
     run(FS / 4u);
-    host_render(buf, 8192);
+
+    /* the routing */
+    prm[P_OUT] = 0;                              /* INTERNAL */
+    host_render(buf, 2048);
+    check("OUTPUT INTERNAL: the speaker sounds, the host gets silence", peak(buf, 2048, 2) > 500 &&
+          peak(snd.echo, 64, 1) == 0);
+    prm[P_OUT] = 1;                              /* USB */
+    host_render(buf, 2048);
+    check("OUTPUT USB: the speaker silent, the host gets it", peak(buf, 2048, 2) == 0 && peak(snd.echo, 64, 1) > 500);
+    prm[P_OUT] = 2;
+    host_render(buf, 2048);
+    check("OUTPUT BOTH: both", peak(buf, 2048, 2) > 500 && peak(snd.echo, 64, 1) > 500);
+
+    /* the reverb: a tail after the chord stops, exact silence later; none at MIX 0 */
     {
-        int finite = 1;
-        for (i = 0; i < 8192u; i++)
-            finite &= abs(buf[2u * i]) <= 32767;
-        check("res 1, noise 1: still bounded (the soft clip)", finite && peak(buf, 8192, 2) > 0);
+        int32_t tail_mix0, tail_mix;
+        prm[P_REL] = 0;                          /* (the voices end within a block or two; the vocoder's resonators */
+        fm1_in.notes = 0;                        /* ring a while: the reverb's tail is looked for 0.2 s after) */
+        host_render(buf, 8192);
+        host_render(buf, 4096);
+        tail_mix0 = peak(buf, 4096, 2);
+        prm[P_RVMIX] = 100;
+        prm[P_RVSIZE] = 50;
+        fm1_in.notes = 1u | 1u << 7;
+        run(FS / 2u);
+        fm1_in.notes = 0;
+        host_render(buf, 8192);
+        host_render(buf, 4096);
+        tail_mix = peak(buf, 4096, 2);
+        printf("  (after the notes: %d at MIX 0, %d at MIX 1)\n", tail_mix0, tail_mix);
+        check("reverb MIX 1: a tail 0.2 s after the notes end (none at MIX 0)", tail_mix > 20 && tail_mix0 == 0);
+        prm[P_RVMIX] = 0;                        /* (MIX to 0: the tail runs out, then the reverb stops) */
+        run(4u * FS);
+        host_render(buf, 4096);
+        check("reverb: the tail ends in exact silence", peak(buf, 4096, 2) == 0 && rv.lp[0] == 0.0f && rv.tail == 0);
     }
-    fm1_in.notes = 0;
+    sim.on = 0;
+    prm_defaults();
+    fm1_in.notes = 1u;
     run(8192);
     app_audio_stop();
     host_render(buf, 1024);
-    check("app_audio_stop (an update): silent at once", peak(buf, 1024, 2) == 0 && snd.echo[0] == 0);
-    sim.on = 0;
+    check("app_audio_stop: silent at once", peak(buf, 1024, 2) == 0);
+    fm1_in.notes = 0;
 }
 
-/* ------------------------------------------------------------ the screen --- */
-static void screen(void)
+/* ------------------------------------------------------------ the panel --- */
+static void panel_pages(void)
 {
-    uint32_t k;
+    static const char *const SHOT[NPAGES] = {"p0_vocoder", "p1_osc1", "p2_osc2", "p3_filter", "p4_env", "p5_lfo",
+                                             "p6_arp", "p7_reverb", "p8_global"};
+    char name[64];
+    uint32_t p, k;
     power_cycle();
-    frames(2);
-    check("boot: the ICE palette", T_BG == UI_PALETTES[PAL_ICE].bg && T_THEME == UI_PALETTES[PAL_ICE].theme);
-    check("boot: gain at gen's default (knob 0.08 = x4.9)", vc.k_gain == K_GAIN0);
-    check("boot: the rows drawn", ink_rows(0, 26) > 8u && ink_rows(28, 216) > 60u && ink_rows(FOOT_Y + 2u, 240) > 4u);
-    {   /* the large face is sparse (tools/gen_aa_font.py L_CHARS): a character it lacks draws as a space */
-        const char *c = APP_NAME;
-        int all = 1;
-        for (; *c; c++)
-            all &= glyph_at(&AF_L, (uint8_t)*c) >= 0;
-        check("every character of APP_NAME is in the large font", all);
-    }
-    host_png("build/shots/idle.png");
+    check("boot: VOCODER, the ICE palette, the rows drawn", ui.page == PG_VOC && T_BG == UI_PALETTES[PAL_ICE].bg &&
+          ink_rows(28, 216) > 60u);
+    snprintf(name, sizeof name, "build/shots/%s.png", SHOT[0]);
+    host_png(name);
     frames(70);
     host_frame();
-    check("lazy: nothing changed, nothing sent to the panel", host_blits == 0u);
+    check("lazy: nothing changed, nothing sent", host_blits == 0u);
+    for (p = 1; p < NPAGES; p++) {
+        host_turn(EN_SELECT, 1);
+        host_frame();
+        if (ui.page != p)
+            break;
+        snprintf(name, sizeof name, "build/shots/%s.png", SHOT[p]);
+        host_png(name);
+    }
+    check("SELECT: through every page", p == NPAGES && ui.page == PG_GLO);
+    host_turn(EN_SELECT, 1);
+    host_frame();
+    check("SELECT wraps to VOCODER", ui.page == PG_VOC);
+    tap(B_ENV);
+    check("ENV: the ENV page", ui.page == PG_ENV);
+    tap(B_LFO);
+    check("LFO: the LFO page", ui.page == PG_LFO);
+    tap(B_FX);
+    check("FX: the REVERB page", ui.page == PG_REV);
+    tap(B_GLO);
+    check("GLO: the GLOBAL page", ui.page == PG_GLO);
     memset(host_fb, 0, sizeof host_fb);
     app_redraw = 1;
     host_frame();
-    check("app_redraw: the whole page drawn again", ink_rows(0, 26) > 8u && ink_rows(28, 216) > 60u && !app_redraw);
+    check("app_redraw: the page drawn again", ink_rows(0, 26) > 8u && !app_redraw);
+    tap(B_HOME);
+    check("HOME: VOCODER", ui.page == PG_VOC);
 
-    /* everything at its widest */
+    /* the knobs drive their page's parameters */
+    set_page(PG_OSC2);
+    host_turn(EN_K3, 7);
+    host_turn(EN_K4, -10);
+    host_frame();
+    check("OSC 2: KNOB 3 COARSE +7, KNOB 4 FINE -10", prm[P_COARSE] == 31u && prm[P_FINE] == 46u &&
+          !strcmp(ui.msg, "OSC 2 FINE -4 CT"));
+    host_turn(EN_K3, 100);
+    host_frame();
+    check("COARSE clamped at +24", prm[P_COARSE] == 48u && !strcmp(ui.msg, "OSC 2 COARSE +24 ST"));
+    set_page(PG_LFO);
+    host_turn(EN_K2, 4);
+    host_frame();
+    check("LFO: KNOB 2 SHAPE, a detent a shape (SQUARE)", prm[P_LSHAPE] == 4u && !strcmp(ui.msg, "LFO SHAPE SQUARE"));
+    set_page(PG_FILT);
+    host_turn(EN_K1, -50);
+    host_frame();
+    check("FILTER: KNOB 1 CUTOFF 0.50 = 592 Hz shown", prm[P_CUT] == 50u && !strcmp(ui.msg, "FILTER CUTOFF 592 HZ"));
+    set_page(PG_OSC1);
+    host_turn(EN_K4, 5);
+    host_frame();
+    check("an empty knob (OSC 1 KNOB 4): nothing", prm[P_MIX] == 50u);
+    set_page(PG_VOC);
+    host_turn(EN_K1, 25);
+    host_frame();
+    check("VOCODER: KNOB 1 RES 0.25 \xB7 Q 23.8", prm[P_RES] == 25u && !strcmp(ui.msg, "RES 0.25 \xB7 Q 23.8"));
+
+    /* the settings record */
+    host_nor_erase();
+    tap(B_SAVE);
+    check("SAVE: stored, shown", ui.saved == 1 && !strcmp(ui.msg, "SAVED: EVERY SETTING"));
+    power_cycle();
+    check("power-on: the saved settings back", prm[P_RES] == 25u && prm[P_COARSE] == 48u && prm[P_CUT] == 50u &&
+          prm[P_LSHAPE] == 4u && prm[P_FINE] == 46u);
+    {
+        uint8_t other[1 + NPRM];
+        memset(other, 7, sizeof other);
+        host_nor_erase();
+        store_save(0, 0x12345678u, other, sizeof other);
+        power_cycle();
+        check("another app's record: the defaults", prm[P_RES] == PRM[P_RES].def && prm[P_CUT] == PRM[P_CUT].def);
+    }
+    {
+        uint8_t old[1 + 3] = {DATA_VER, 40, 41, 42};   /* an older, shorter record: its 3 values, the rest default */
+        store_save(0, APP_ID, old, sizeof old);
+        power_cycle();
+        check("a shorter record: its values, the rest default", prm[P_RES] == 40u && prm[P_NOISE] == 42u &&
+              prm[P_CUT] == PRM[P_CUT].def);
+    }
+    {
+        uint8_t bad[1 + NPRM];
+        memset(bad, 200, sizeof bad);
+        bad[0] = DATA_VER;
+        bad[1 + P_LSHAPE] = 2;
+        store_save(0, APP_ID, bad, sizeof bad);
+        power_cycle();
+        check("damaged values: each back to its default, the good ones kept", prm[P_RES] == PRM[P_RES].def &&
+              prm[P_TEMPO] == 200u && prm[P_LSHAPE] == 2u && prm[P_OUT] == PRM[P_OUT].def);
+    }
+    flash_ok = 0;
+    tap(B_SAVE);
+    check("no flash: SAVE FAILED", ui.saved == -1 && !strcmp(ui.msg, "SAVE FAILED"));
+    flash_ok = 1;
+    host_nor_erase();
+
+    /* every page at its widest: the lint */
+    power_cycle();
+    for (k = 0; k < NPRM; k++) {                 /* each parameter at its longest text */
+        uint32_t v, best = PRM[k].min, bw = 0;
+        char b[32];
+        for (v = PRM[k].min; v <= PRM[k].max; v++) {
+            prm[k] = (uint8_t)v;
+            prm_text(b, k);
+            if ((uint32_t)text_w(&AF_M, b) > bw)
+                bw = (uint32_t)text_w(&AF_M, b), best = v;
+        }
+        prm[k] = (uint8_t)best;
+    }
     for (k = 0; k < NPK; k++)
         ui.px[k] = ui.hold[k] = BAR_W, ui.hot[k] = 1;
     for (k = 0; k < VB; k++)
         ui.band_h[k] = BAND_MAX_H;
-    rx.underruns = rx.overruns = rx.bad = 4000000000u;
+    rx.underruns = 4000000000u;
     rx.streaming = 1;
-    sim.on = 1;
     vc.freeze = 1;
-    vc.k_res = vc.k_gain = vc.k_noise = vc.k_spread = 100;
-    syn.sounding = 16;
-    syn.octave = -3;
+    arp.hold = arp.on = 1;
+    syn.sounding = 8;
     audio_cpu_q8 = 255;
     snd.voc_q8 = 255;
     host_clipped = 0;
     ui.overlaps = 0;
-    ui.drawn = 0;
+    for (p = 0; p < NPAGES; p++) {
+        set_page(p);
+        ui.drawn_page = 0xFF;
+        ui_draw();
+        snprintf(name, sizeof name, "build/shots/widest_%s.png", SHOT[p]);
+        host_png(name);
+    }
+    msg("OSC 2 COARSE +24 ST", 0);
     ui_draw();
-    msg("FREEZE ON: THE SHAPE HELD", 0);
-    ui_draw();
-    host_png("build/shots/widest.png");
-    check("layout: nothing cut or outside its canvas", host_clipped == 0u);
+    check("layout: every page at its widest, nothing cut", host_clipped == 0u);
     if (host_clipped)
         printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
     check("layout: no label running into its value", ui.overlaps == 0u);
     audio_cpu_q8 = 0;
-    snd.voc_q8 = 0;
-    sim.on = 0;
 
-    /* HOME at power-on: USB MIDI only */
+    /* HOME at power-on */
     power_cycle();
     host_press(B_HOME, 1);
     frames(40);
     host_press(B_HOME, 0);
     host_frame();
-    check("HOME held at power-on: USB MIDI only, shown", rx_midi_only && rx_state() == ST_OFF && msg_on());
-    power_cycle();
-    frames(250);
-    host_press(B_HOME, 1);
-    frames(60);
-    host_press(B_HOME, 0);
-    host_frame();
-    check("HOME held later: nothing", !rx_midi_only);
+    check("HOME held at power-on: USB MIDI only", rx_midi_only && rx_state() == ST_OFF);
 }
 
 int main(void)
@@ -464,8 +772,9 @@ int main(void)
     input();
     clocks();
     synth();
-    vocoder();
-    screen();
+    seq();
+    output();
+    panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

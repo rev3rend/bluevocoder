@@ -1,27 +1,30 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
-/* The panel (docs/SPEC.md "v0.2"): one page under a top bar and above a footer: the stream from the host, the
- * modulator's meter, the 16 bands' envelopes as bars (held while frozen), res / gain / noise, FREEZE, the voices,
- * the octave, the audio load, the output's meter.
- *   KNOB 1 res, KNOB 2 gain, KNOB 3 noise, KNOB 4 spread (0 .. 1 in steps of 0.01; the vocoder maps them)
- *   REC the freeze (toggle, its LED lit while frozen); OCT- / OCT+ the keys' octave; EDIT the counters to zero
- *   HOME held in the first seconds after power-on: the plain MIDI device (a way to the update path)
- *   MASTER the internal output's level
- * Lazy drawing, by rows: every row has a signature of what it shows; a frame sends only the rows whose signature
- * changed, everything when app_redraw is set. */
+/* The panel (docs/SPEC.md "v0.3"): pages under a top bar (the name, the page, the stream's dot), above a status row
+ * (FREEZE, HOLD, ARP, the voices, the octave), a load row (CPU, VOC, the output's meter) and a footer.
+ *   VOCODER  the stream from the host, the voice's meter, the 16 bands' envelopes (held while frozen), RES / GAIN /
+ *            NOISE / SPREAD
+ *   the rest the four knobs' parameters (params.c PAGE_KNOB): name, value, a bar
+ * SELECT turns the pages, HOME back to VOCODER; ENV, LFO, FX (REVERB), GLO (GLOBAL) jump to theirs, ARP held to ARP
+ * (and with ARP held, PRESETS sets the tempo). ARP tap: the arp on / off; SEQ: hold; REC: the freeze; OCT- / OCT+;
+ * EDIT: the counters; SAVE: every setting stored (data.c); HOME held in the first seconds after power-on: USB MIDI
+ * only. MASTER: the internal output's level.
+ * Lazy drawing, by rows: a row is drawn when its signature changes, every row when the page changes or app_redraw. */
 #define PAL_ICE 3u               /* tools/gen_ui_palettes.py PALETTES: GREY GREEN AMBER ICE .. (ids are append-only) */
 #define TOP_H 26
 #define FOOT_Y 218
 #define FOOT_H 22
 #define MSG_MS 2000u
-#define BAR_X 60                 /* the meters' bars: x, width (-60 .. 0 dBFS) */
+#define BAR_X 60
 #define BAR_W 168
 #define BANDS_Y 66
 #define BANDS_H 76
-#define BAND_MAX_H 56u           /* the tallest bar (the strip less the labels' line and the floor)*/
+#define BAND_MAX_H 56u           /* the tallest bar (the strip less the labels' line and the floor) */
 #define SAFE_WINDOW_MS 3000u     /* HOME held within this long after power-on ... */
 #define SAFE_HOLD_MS 500u        /* ... for this long: the plain MIDI device */
-#define K_GAIN0 8u               /* gain's knob at power-on: 1 + 49 x 0.08 = 4.9 (gen's default 5) */
+#define ARP_HOLD_MS 500u         /* ARP held this long: its page (a shorter press toggles the arp) */
+#define ROW_Y 28                 /* the parameter pages' four rows: from here, 37 px each */
+#define ROW_H 37
 
 typedef struct {
     uint8_t y, h;
@@ -32,24 +35,25 @@ typedef struct {
 
 static struct {
     uint32_t last_buttons, frames, t0;
-    uint8_t drawn;               /* 0: draw everything */
+    uint8_t page, drawn_page;    /* drawn_page 0xFF: draw everything */
     uint32_t sig[16];
     char msg[40];
     uint32_t msg_until;
     uint8_t msg_warn;
-    uint32_t home_t0;
-    uint8_t home_down;
-    int32_t px[NPK], hold[NPK];  /* the meters: bar and hold, pixels */
+    uint32_t home_t0, arp_t0;
+    uint8_t home_down, arp_down, arp_long;
+    int8_t saved;
+    int32_t px[NPK], hold[NPK];
     uint32_t hold_t[NPK];
-    uint8_t hot[NPK];            /* the peak reached -1 dBFS (red) */
-    uint8_t band_h[VB];          /* the bands' bars, pixels */
-    uint32_t overlaps;           /* label / value rows whose texts would meet (lv_overlap) */
-} ui;
+    uint8_t hot[NPK];
+    uint8_t band_h[VB];
+    uint32_t overlaps;
+} ui = {.drawn_page = 0xFF};
 
 /* ------------------------------------------------------------ helpers --- */
 static uint32_t sig_mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
 
-static char *unum(char *b, uint32_t u)           /* unsigned decimal; returns the end */
+static char *unum(char *b, uint32_t u)
 {
     char t[12];
     uint32_t n = 0;
@@ -62,7 +66,7 @@ static char *unum(char *b, uint32_t u)           /* unsigned decimal; returns th
     return b;
 }
 
-static char *snum(char *b, int32_t v)            /* "+3", "0", "-12" */
+static char *snum(char *b, int32_t v)
 {
     if (v > 0)
         *b++ = '+';
@@ -71,7 +75,7 @@ static char *snum(char *b, int32_t v)            /* "+3", "0", "-12" */
     return unum(b, v < 0 ? (uint32_t)-v : (uint32_t)v);
 }
 
-static char *cat(char *b, const char *s)         /* append; returns the end */
+static char *cat(char *b, const char *s)
 {
     while (*s)
         *b++ = *s++;
@@ -79,12 +83,9 @@ static char *cat(char *b, const char *s)         /* append; returns the end */
     return b;
 }
 
-static char *cnum(char *b, uint32_t u)           /* a counter on screen: at most "99999+" */
-{
-    return u > 99999u ? cat(b, "99999+") : unum(b, u);
-}
+static char *cnum(char *b, uint32_t u) { return u > 99999u ? cat(b, "99999+") : unum(b, u); }
 
-static char *fix(char *b, uint32_t v, uint32_t div)   /* v / div with one or two decimals: "0.25", "23.8" */
+static char *fix(char *b, uint32_t v, uint32_t div)   /* v / div, one or two decimals */
 {
     b = unum(b, v / div);
     *b++ = '.';
@@ -104,23 +105,54 @@ static void msg(const char *s, int warn)
 
 static int msg_on(void) { return ui.msg[0] && (int32_t)(ui.msg_until - fm1_ms) > 0; }
 
-/* a peak (Q15) -> dBFS x 10, -999 for silence: log2 from the leading bit and a corrected mantissa
- * (log2(1 + f) ~ f + 0.34 f (1 - f): within 0.1 dB), then x 6.02 */
+/* a parameter's value as shown (its unit: params.c) */
+static void prm_text(char *b, uint32_t id)
+{
+    uint32_t v = prm[id];
+    char *p;
+    switch (PRM[id].fmt) {
+    case F_ENUM: str_cpy(b, PRM[id].names[v], 24); break;
+    case F_SEMI: cat(snum(b, (int32_t)v - 24), " ST"); break;
+    case F_CENT: cat(snum(b, (int32_t)v - 50), " CT"); break;
+    case F_PCT: cat(unum(b, v), " %"); break;
+    case F_BPM: cat(unum(b, v), " BPM"); break;
+    case F_OCTN: snum(b, (int32_t)v - 3); break;
+    case F_HZ:
+        if (id == P_LRATE) {                     /* milli-Hz */
+            uint32_t m = lrate_mhz(v);
+            p = m < 10000u ? fix(b, m / 10u, 100u) : fix(b, m / 100u, 10u);
+            cat(p, " HZ");
+        } else {
+            uint32_t h = cut_hz(v);
+            p = h < 1000u ? unum(b, h) : fix(b, h / 100u, 10u);
+            cat(p, h < 1000u ? " HZ" : " KHZ");
+        }
+        break;
+    case F_MS: {
+        uint32_t ms = env_ms(v, id == P_REL);
+        p = ms < 1000u ? unum(b, ms) : fix(b, ms / 10u, 100u);
+        cat(p, ms < 1000u ? " MS" : " S");
+        break;
+    }
+    default: fix(b, v, 100u); break;             /* F_N01: 0.00 .. 1.00 */
+    }
+}
+
 static int32_t peak_db10(int32_t p)
 {
     int32_t n, f, l2;
     if (p <= 0)
         return -999;
     n = 31 - __builtin_clz((uint32_t)p);
-    f = (int32_t)(((uint32_t)p << (31 - n)) >> 23) - 256;   /* 0 .. 255: the mantissa's fraction, Q8 */
+    f = (int32_t)(((uint32_t)p << (31 - n)) >> 23) - 256;
     l2 = n * 256 + f + (f * (256 - f) * 87 >> 16);
-    return (l2 - 3840) * 15413 >> 16;            /* (log2 32767 = 15.0 -> 3840 in Q8; 60.2 / 256 x 65536 = 15413) */
+    return (l2 - 3840) * 15413 >> 16;
 }
 
-static int32_t db10_px(int32_t db10)
+static int32_t db10_px(int32_t db10, int32_t w)
 {
-    int32_t px = (db10 + 600) * BAR_W / 600;
-    return px < 0 ? 0 : px > BAR_W ? BAR_W : px;
+    int32_t px = (db10 + 600) * w / 600;
+    return px < 0 ? 0 : px > w ? w : px;
 }
 
 static uint16_t state_colour(uint32_t st)
@@ -133,52 +165,45 @@ static const char *state_text(uint32_t st)
     return st == ST_STREAM ? "44.1K" : st == ST_SIM ? "SIMULATED" : st == ST_IDLE ? "IDLE" : "OFF: USB MIDI ONLY";
 }
 
-/* a label at x 8 and a value right-aligned at 232 must not meet (the host lint sees cut text, not two texts
- * running into each other): counted here, 0 in the tests at the widest values */
-static void lv_overlap(const char *label, const char *value)
+static void lv_overlap(const char *label, const aafont_t *lf, const char *value, const aafont_t *vf)
 {
-    if (8 + text_w(&AF_S, label) + 8 > 232 - text_w(&AF_S, value))
+    if (8 + text_w(lf, label) + 8 > 232 - text_w(vf, value))
         ui.overlaps++;
 }
 
-static void row_lv(uint32_t y, uint32_t h, const char *label, const char *value, uint16_t vc_)
-{
-    lv_overlap(label, value);
-    cv_begin(240, h, T_BG);
-    cv_text(8, CAP_IN(S, (int32_t)h), &AF_S, label, T_MID);
-    cv_text_r(232, CAP_IN(S, (int32_t)h), &AF_S, value, vc_, T_BG);
-    cv_blit(0, y);
-}
-
 static uint32_t drops(void) { return rx.underruns + rx.overruns + rx.bad; }
-
 static uint32_t cpu_pct(void) { return audio_cpu_q8 * 100u / 256u; }   /* the whole audio ISR (audio.c) */
 static uint32_t voc_pct(void) { return snd.voc_q8 * 100u / 256u; }     /* the vocoder alone (sound.c) */
 
-/* ------------------------------------------------------------ rows --- */
-enum { R_FROM, R_PARAMS, R_STATUS };
-static const char *const PK_NAME[NPK] = {"VOICE", "SYNTH", "OUT"};
-
+/* ------------------------------------------------------------ common rows --- */
 static uint32_t sig_top(uint32_t a)
 {
     (void)a;
-    return sig_mix(2166136261u, rx_state());
+    return sig_mix(sig_mix(2166136261u, rx_state()), ui.page);
 }
 
 static void draw_top(uint32_t a)
 {
+    char b[16], *p;
     (void)a;
+    p = unum(cat(cat(b, PAGE_NAME[ui.page]), " "), ui.page + 1u);   /* "OSC 2 3/9" */
+    unum(cat(p, "/"), NPAGES);
     cv_begin(240, TOP_H, T_BG);
     cv_text(8, CAP_IN(M, TOP_H - 1), &AF_M, APP_NAME, T_TEXT);
-    cv_text_r(214, CAP_IN(S, TOP_H - 1), &AF_S, APP_VERSION, T_MID, T_BG);
+    cv_text_r(214, CAP_IN(S, TOP_H - 1), &AF_S, b, T_MID, T_BG);
     cv_rrect(222, 8, 10, 10, 5, state_colour(rx_state()), T_BG);
     cv_rect(0, TOP_H - 1, 240, 1, T_LINE);
     cv_blit(0, 0);
 }
 
+static const char *const HINT[NPAGES] = {
+    "KNOBS 1-4 \xB7 REC FREEZE \xB7 SEQ HOLD", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
+    "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
+    "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", "SELECT: PAGES \xB7 HOME: VOCODER", "SAVE: STORE EVERY SETTING"};
+
 static uint32_t sig_foot(uint32_t a)
 {
-    uint32_t h = sig_mix(2166136261u, rx_midi_only), i;
+    uint32_t h = sig_mix(sig_mix(2166136261u, rx_midi_only), ui.page), i;
     (void)a;
     if (msg_on())
         for (i = 0; ui.msg[i]; i++)
@@ -193,27 +218,108 @@ static void draw_foot(uint32_t a)
     cv_begin(240, FOOT_H, T_BG);
     cv_rect(0, 0, 240, 1, T_LINE);
     cv_text_in(0, CAP_IN(S, FOOT_H) + 1, 240, &AF_S,
-               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : "KNOBS 1-4 \xB7 REC FREEZE \xB7 OCT -/+",
+               on ? ui.msg : rx_midi_only ? "USB MIDI ONLY UNTIL POWER-OFF" : HINT[ui.page],
                on ? (ui.msg_warn ? T_ACCENT : T_TEXT) : rx_midi_only ? T_ACCENT : T_DIM, T_BG);
     cv_blit(0, FOOT_Y);
 }
 
-static uint32_t sig_meter(uint32_t k)
+static uint32_t sig_status(uint32_t a)
 {
-    return sig_mix(sig_mix(sig_mix(2166136261u, (uint32_t)ui.px[k]), (uint32_t)ui.hold[k]), ui.hot[k]);
+    (void)a;
+    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, vc.freeze), arp.hold), arp.on), syn.sounding),
+                   prm[P_OCT]);
 }
 
-static void draw_meter(uint32_t k)
+static void chip(int32_t x, int32_t w, const char *s, int on)
 {
-    static const uint8_t Y[NPK] = {47, 0, 199};
+    if (on) {
+        cv_rrect(x, 2, w, 15, 4, T_ACCENT, T_BG);
+        cv_text_in(x, CAP_IN(S, 19), w, &AF_S, s, T_INK, T_ACCENT);
+    } else
+        cv_text_in(x, CAP_IN(S, 19), w, &AF_S, s, T_DIM, T_BG);
+}
+
+static void draw_status(uint32_t a)              /* FREEZE, HOLD, ARP, the voices, the octave */
+{
+    char b[16];
+    (void)a;
+    cv_begin(240, 19, T_BG);
+    chip(4, 54, "FREEZE", vc.freeze);
+    chip(62, 42, "HOLD", arp.hold);
+    chip(108, 36, "ARP", arp.on);
+    cat(unum(cat(b, "V "), syn.sounding), "/8");
+    cv_text_in(146, CAP_IN(S, 19), 44, &AF_S, b, syn.sounding ? T_TEXT : T_DIM, T_BG);
+    snum(cat(b, "OCT "), (int32_t)prm[P_OCT] - 3);
+    cv_text_in(190, CAP_IN(S, 19), 46, &AF_S, b, T_TEXT, T_BG);
+    cv_blit(0, 180);
+}
+
+static uint32_t sig_load(uint32_t a)
+{
+    (void)a;
+    return sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, cpu_pct()), voc_pct()), (uint32_t)ui.px[PK_OUT]),
+                   (uint32_t)ui.hold[PK_OUT] << 8 | ui.hot[PK_OUT]);
+}
+
+static void draw_load(uint32_t a)                /* CPU (the audio ISR), VOC (the vocoder), the output's meter */
+{
+    char b[16];
+    int32_t x0 = 156, w = 76, px, hd;
+    (void)a;
     cv_begin(240, 17, T_BG);
-    cv_text(8, CAP_IN(S, 17), &AF_S, PK_NAME[k], T_MID);
+    cat(unum(cat(b, "CPU "), cpu_pct()), "%");
+    cv_text(8, CAP_IN(S, 17), &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID);
+    cat(unum(cat(b, "VOC "), voc_pct()), "%");
+    cv_text(76, CAP_IN(S, 17), &AF_S, b, voc_pct() > 80u ? T_REC : T_MID);
+    px = ui.px[PK_OUT] * w / BAR_W;
+    hd = ui.hold[PK_OUT] * w / BAR_W;
+    cv_rect(x0, 5, w, 7, T_LINE);
+    if (px)
+        cv_rect(x0, 5, px, 7, ui.hot[PK_OUT] ? T_REC : T_THEME);
+    if (hd > 1)
+        cv_rect(x0 + hd - 2, 3, 2, 11, ui.hot[PK_OUT] ? T_REC : T_TEXT);
+    cv_blit(0, 199);
+}
+
+/* ------------------------------------------------------------ VOCODER page rows --- */
+static uint32_t sig_host(uint32_t a)
+{
+    (void)a;
+    return sig_mix(sig_mix(2166136261u, rx_state()), drops());
+}
+
+static void draw_host(uint32_t a)
+{
+    char b[40], *p;
+    uint32_t st = rx_state();
+    (void)a;
+    p = cat(b, state_text(st));
+    if (drops())
+        cnum(cat(p, " \xB7 DROPS "), drops());
+    lv_overlap("HOST", &AF_S, b, &AF_S);
+    cv_begin(240, 19, T_BG);
+    cv_text(8, CAP_IN(S, 19), &AF_S, "HOST", T_MID);
+    cv_text_r(232, CAP_IN(S, 19), &AF_S, b, drops() ? T_REC : state_colour(st), T_BG);
+    cv_blit(0, 28);
+}
+
+static uint32_t sig_voice(uint32_t a)
+{
+    (void)a;
+    return sig_mix(sig_mix(sig_mix(2166136261u, (uint32_t)ui.px[PK_MOD]), (uint32_t)ui.hold[PK_MOD]), ui.hot[PK_MOD]);
+}
+
+static void draw_voice(uint32_t a)
+{
+    (void)a;
+    cv_begin(240, 17, T_BG);
+    cv_text(8, CAP_IN(S, 17), &AF_S, "VOICE", T_MID);
     cv_rect(BAR_X, 5, BAR_W, 7, T_LINE);
-    if (ui.px[k])
-        cv_rect(BAR_X, 5, ui.px[k], 7, ui.hot[k] ? T_REC : T_THEME);
-    if (ui.hold[k] > 1)
-        cv_rect(BAR_X + ui.hold[k] - 2, 3, 2, 11, ui.hot[k] ? T_REC : T_TEXT);
-    cv_blit(0, Y[k]);
+    if (ui.px[PK_MOD])
+        cv_rect(BAR_X, 5, ui.px[PK_MOD], 7, ui.hot[PK_MOD] ? T_REC : T_THEME);
+    if (ui.hold[PK_MOD] > 1)
+        cv_rect(BAR_X + ui.hold[PK_MOD] - 2, 3, 2, 11, ui.hot[PK_MOD] ? T_REC : T_TEXT);
+    cv_blit(0, 47);
 }
 
 static uint32_t sig_bands(uint32_t a)
@@ -225,12 +331,12 @@ static uint32_t sig_bands(uint32_t a)
     return h;
 }
 
-static void draw_bands(uint32_t a)               /* the 16 envelopes, low to high, 14 px a band */
+static void draw_bands(uint32_t a)
 {
     uint32_t k;
     uint16_t c = vc.freeze ? T_ACCENT : T_THEME;
+    int32_t ly = BANDS_H - (int32_t)AF_S.h, floor = ly - 1;
     (void)a;
-    int32_t ly = BANDS_H - (int32_t)AF_S.h, floor = ly - 1;   /* the labels' line at the bottom, the bars above */
     cv_begin(240, BANDS_H, T_BG);
     for (k = 0; k < VB; k++) {
         int32_t x = 9 + (int32_t)k * 14, h = ui.band_h[k];
@@ -245,106 +351,84 @@ static void draw_bands(uint32_t a)               /* the 16 envelopes, low to hig
     cv_blit(0, BANDS_Y);
 }
 
-static uint32_t sig_info(uint32_t k)
+static uint32_t sig_vparams(uint32_t a)
 {
-    uint32_t h = sig_mix(2166136261u, k);
-    switch (k) {
-    case R_FROM: return sig_mix(sig_mix(h, rx_state()), drops());
-    case R_PARAMS: return sig_mix(sig_mix(sig_mix(sig_mix(h, vc.k_res), vc.k_gain), vc.k_noise), vc.k_spread);
-    default:
-        return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(h, vc.freeze), syn.sounding), (uint32_t)syn.octave),
-                               cpu_pct()), voc_pct());
-    }
+    (void)a;
+    return sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, prm[P_RES]), prm[P_GAIN]), prm[P_NOISE]), prm[P_SPREAD]);
 }
 
-static void draw_params(void)                    /* four columns: RES, GAIN, NOISE, SPREAD (0 .. 1): KNOB 1..4 */
+static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KNOB 1..4 */
 {
-    static const char *const L[4] = {"RES", "GAIN", "NOISE", "SPREAD"};
-    uint8_t v[4];
     char b[12];
     uint32_t k;
-    v[0] = vc.k_res;
-    v[1] = vc.k_gain;
-    v[2] = vc.k_noise;
-    v[3] = vc.k_spread;
+    (void)a;
     cv_begin(240, 34, T_BG);
     for (k = 0; k < 4u; k++) {
-        cv_text_in((int32_t)k * 60, 0, 60, &AF_S, L[k], T_MID, T_BG);
-        fix(b, v[k], 100u);
+        uint32_t id = PAGE_KNOB[PG_VOC][k];
+        cv_text_in((int32_t)k * 60, 0, 60, &AF_S, PRM[id].name, T_MID, T_BG);
+        fix(b, prm[id], 100u);
         cv_text_in((int32_t)k * 60, 15, 60, &AF_M, b, T_THEME, T_BG);
     }
     cv_blit(0, 144);
 }
 
-/* FREEZE, the voices, the octave, and the load: CPU the whole audio ISR, VOC the vocoder's filter bank alone (both
- * a share of the time a half buffer lasts, averaged over ~93 ms; red over 80 %) */
-static void draw_status(void)
+/* ------------------------------------------------------------ parameter page rows --- */
+static uint32_t sig_prow(uint32_t k)
 {
-    char b[16];
-    cv_begin(240, 19, T_BG);
-    if (vc.freeze) {
-        cv_rrect(4, 2, 54, 15, 4, T_ACCENT, T_BG);
-        cv_text_in(4, CAP_IN(S, 19), 54, &AF_S, "FREEZE", T_INK, T_ACCENT);
-    } else
-        cv_text_in(4, CAP_IN(S, 19), 54, &AF_S, "FREEZE", T_DIM, T_BG);
-    unum(cat(b, "V"), syn.sounding);
-    cv_text_in(60, CAP_IN(S, 19), 32, &AF_S, b, syn.sounding ? T_TEXT : T_DIM, T_BG);
-    snum(cat(b, "OCT "), syn.octave);
-    cv_text_in(92, CAP_IN(S, 19), 44, &AF_S, b, T_TEXT, T_BG);
-    cat(unum(cat(b, "CPU "), cpu_pct()), "%");
-    cv_text_in(136, CAP_IN(S, 19), 52, &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID, T_BG);
-    cat(unum(cat(b, "VOC "), voc_pct()), "%");
-    cv_text_in(188, CAP_IN(S, 19), 50, &AF_S, b, voc_pct() > 80u ? T_REC : T_MID, T_BG);
-    cv_blit(0, 180);
+    uint32_t id = PAGE_KNOB[ui.page][k];
+    return sig_mix(sig_mix(sig_mix(2166136261u, ui.page), k), id == NONE ? 0xFFFFu : prm[id]);
 }
 
-static void draw_info(uint32_t k)
+static void draw_prow(uint32_t k)                /* a knob's parameter: name, value, a bar */
 {
-    char b[40], *p;
-    uint32_t st;
-    switch (k) {
-    case R_FROM:
-        st = rx_state();
-        p = cat(b, state_text(st));
-        if (drops())
-            cnum(cat(p, " \xB7 DROPS "), drops());
-        row_lv(28, 19, "HOST", b, drops() ? T_REC : state_colour(st));
-        break;
-    case R_PARAMS: draw_params(); break;
-    default: draw_status(); break;
+    uint32_t id = PAGE_KNOB[ui.page][k];
+    char b[24];
+    cv_begin(240, ROW_H, T_BG);
+    if (id != NONE) {
+        int32_t span = PRM[id].max - PRM[id].min, w = span ? (int32_t)(prm[id] - PRM[id].min) * 224 / span : 0;
+        prm_text(b, id);
+        lv_overlap(PRM[id].name, &AF_S, b, &AF_M);
+        cv_text(8, 2, &AF_S, PRM[id].name, T_MID);
+        cv_text_r(232, 0, &AF_M, b, T_THEME, T_BG);
+        cv_rect(8, 24, 224, 6, T_LINE);
+        if (w)
+            cv_rect(8, 24, w, 6, T_THEME);
     }
+    cv_blit(0, ROW_Y + k * ROW_H);
 }
 
-static const row_t ROWS[] = {
+static const row_t ROWS_VOC[] = {
+    {0, TOP_H, sig_top, draw_top, 0},          {28, 19, sig_host, draw_host, 0},
+    {47, 17, sig_voice, draw_voice, 0},        {BANDS_Y, BANDS_H, sig_bands, draw_bands, 0},
+    {144, 34, sig_vparams, draw_vparams, 0},   {180, 19, sig_status, draw_status, 0},
+    {199, 17, sig_load, draw_load, 0},         {FOOT_Y, FOOT_H, sig_foot, draw_foot, 0}};
+static const row_t ROWS_PRM[] = {
     {0, TOP_H, sig_top, draw_top, 0},
-    {28, 19, sig_info, draw_info, R_FROM},
-    {47, 17, sig_meter, draw_meter, PK_MOD},
-    {BANDS_Y, BANDS_H, sig_bands, draw_bands, 0},
-    {144, 34, sig_info, draw_info, R_PARAMS},
-    {180, 19, sig_info, draw_info, R_STATUS},
-    {199, 17, sig_meter, draw_meter, PK_OUT},
+    {ROW_Y, ROW_H, sig_prow, draw_prow, 0},    {ROW_Y + ROW_H, ROW_H, sig_prow, draw_prow, 1},
+    {ROW_Y + 2 * ROW_H, ROW_H, sig_prow, draw_prow, 2}, {ROW_Y + 3 * ROW_H, ROW_H, sig_prow, draw_prow, 3},
+    {180, 19, sig_status, draw_status, 0},     {199, 17, sig_load, draw_load, 0},
     {FOOT_Y, FOOT_H, sig_foot, draw_foot, 0}};
-#define NROWS (sizeof ROWS / sizeof ROWS[0])
 
-static void ui_draw(void)                        /* the rows that changed; everything after app_redraw */
+static void ui_draw(void)
 {
-    uint32_t i, s;
-    int all = !ui.drawn;
+    const row_t *rows = ui.page == PG_VOC ? ROWS_VOC : ROWS_PRM;
+    uint32_t i, n = ui.page == PG_VOC ? sizeof ROWS_VOC / sizeof ROWS_VOC[0] : sizeof ROWS_PRM / sizeof ROWS_PRM[0], s;
+    int all = ui.drawn_page != ui.page;
     if (all) {
         lcd_fill(0, 0, 240, 240, T_BG);
-        ui.drawn = 1;
+        ui.drawn_page = ui.page;
     }
-    for (i = 0; i < NROWS; i++) {
-        s = ROWS[i].sig(ROWS[i].arg);
+    for (i = 0; i < n; i++) {
+        s = rows[i].sig(rows[i].arg);
         if (!all && s == ui.sig[i])
             continue;
         ui.sig[i] = s;
-        ROWS[i].draw(ROWS[i].arg);
+        rows[i].draw(rows[i].arg);
     }
 }
 
 /* ------------------------------------------------------------ input --- */
-static void ui_master(void)                      /* the MASTER pot as the internal output's level, 0 .. 256 */
+static void ui_master(void)
 {
     static int32_t avg = -1;
     int32_t v, q;
@@ -359,7 +443,7 @@ static void ui_master(void)                      /* the MASTER pot as the intern
         snd.master_q8 = q > 256 ? 256 : q;
 }
 
-static void usb_audio_off(void)                  /* the plain MIDI device until the next power-on */
+static void usb_audio_off(void)
 {
     rx_midi_only = 1;
 #if FELUCCA_UAC_OUT
@@ -368,39 +452,53 @@ static void usb_audio_off(void)                  /* the plain MIDI device until 
     msg("USB: MIDI ONLY (AUDIO OFF)", 1);
 }
 
-static uint8_t knob(uint32_t role, uint8_t v)    /* a knob's detents onto 0 .. 100 */
+static void set_page(uint32_t p) { ui.page = (uint8_t)(p % NPAGES); }
+
+static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter: its range, the message */
 {
-    int32_t s = panel_enc(role), n = (int32_t)v + s;
-    return (uint8_t)(n < 0 ? 0 : n > 100 ? 100 : n);
+    char b[40], *p;
+    int32_t v = (int32_t)prm[id] + s;
+    v = v < PRM[id].min ? PRM[id].min : v > PRM[id].max ? PRM[id].max : v;
+    if ((uint8_t)v == prm[id])
+        return;
+    prm[id] = (uint8_t)v;
+    ui.saved = 0;
+    int named = ui.page != PG_VOC && ui.page != PG_GLO;   /* "OSC 2 COARSE +7 ST"; on VOCODER just "RES 0.25" */
+    p = named ? cat(cat(b, PAGE_NAME[ui.page]), " ") : b;
+    p = cat(cat(p, PRM[id].name), " ");
+    prm_text(p, id);
+    while (*p)
+        p++;
+    if (id == P_RES)                             /* gen's value too: Q 15 + 35 x */
+        fix(cat(p, " \xB7 Q "), 150u + (35u * prm[id] + 5u) / 10u, 10u);
+    else if (id == P_GAIN)
+        fix(cat(p, " \xB7 X"), 10u + (49u * prm[id] + 5u) / 10u, 10u);
+    else if (id == P_SPREAD && (prm[id] == 0u || prm[id] == 100u))
+        cat(p, prm[id] ? " \xB7 ODD L, EVEN R" : " \xB7 MONO");
+    msg(b, 0);
 }
 
 static void ui_knobs(void)
 {
-    char b[40], *p;
-    uint8_t v;
-    if ((v = knob(EN_K1, vc.k_res)) != vc.k_res) {   /* res: Q = 15 + 35 x (shown x 10 in integers) */
-        vc.k_res = v;
-        p = fix(cat(b, "RES "), v, 100u);
-        fix(cat(p, " \xB7 Q "), 150u + (35u * v + 5u) / 10u, 10u);
+    static const uint8_t KNOB_ROLE[4] = {EN_K1, EN_K2, EN_K3, EN_K4};
+    int32_t s;
+    uint32_t k;
+    if ((s = panel_enc(EN_SELECT)) != 0)
+        set_page((uint32_t)(((int32_t)ui.page + s % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
+    for (k = 0; k < 4u; k++) {
+        s = panel_enc(KNOB_ROLE[k]);
+        if (s && PAGE_KNOB[ui.page][k] != NONE)
+            prm_turn(PAGE_KNOB[ui.page][k], s);
+    }
+    if ((s = panel_enc(EN_PRESET)) != 0 && ui.arp_down) {   /* ARP held + PRESETS: the tempo */
+        char b[24];
+        int32_t v = (int32_t)prm[P_TEMPO] + s;
+        prm[P_TEMPO] = (uint8_t)(v < 40 ? 40 : v > 240 ? 240 : v);
+        ui.arp_long = 1;                         /* (this hold was for the tempo: no toggle on release) */
+        cat(unum(cat(b, "TEMPO "), prm[P_TEMPO]), " BPM");
         msg(b, 0);
     }
-    if ((v = knob(EN_K2, vc.k_gain)) != vc.k_gain) {   /* gain: 1 + 49 x */
-        vc.k_gain = v;
-        p = fix(cat(b, "GAIN "), v, 100u);
-        fix(cat(p, " \xB7 X"), 10u + (49u * v + 5u) / 10u, 10u);
-        msg(b, 0);
-    }
-    if ((v = knob(EN_K3, vc.k_noise)) != vc.k_noise) {
-        vc.k_noise = v;
-        fix(cat(b, "NOISE "), v, 100u);
-        msg(b, 0);
-    }
-    if ((v = knob(EN_K4, vc.k_spread)) != vc.k_spread) {
-        vc.k_spread = v;
-        p = fix(cat(b, "SPREAD "), v, 100u);
-        cat(p, v ? (v == 100u ? " \xB7 ODD L, EVEN R" : "") : " \xB7 MONO");
-        msg(b, 0);
-    }
+    (void)panel_enc(EN_ALGO);
 }
 
 static void ui_buttons(void)
@@ -412,26 +510,59 @@ static void ui_buttons(void)
         vc.freeze = !vc.freeze;
         msg(vc.freeze ? "FREEZE ON: THE SHAPE HELD" : "FREEZE OFF", 0);
     }
-    if (pressed & panel_mask(B_OCTDN) && syn.octave > OCT_MIN) {
-        syn.octave--;
-        snum(cat(b, "OCTAVE "), syn.octave);
+    if (pressed & panel_mask(B_SEQ)) {
+        arp.hold = !arp.hold;
+        msg(arp.hold ? "HOLD ON" : "HOLD OFF", 0);
+    }
+    if (pressed & panel_mask(B_ARP)) {           /* a tap toggles the arp; held 0.5 s: its page */
+        ui.arp_down = 1;
+        ui.arp_long = 0;
+        ui.arp_t0 = fm1_ms;
+    }
+    if (ui.arp_down && panel_held(B_ARP) && !ui.arp_long && fm1_ms - ui.arp_t0 >= ARP_HOLD_MS) {
+        ui.arp_long = 1;
+        set_page(PG_ARP);
+    }
+    if (ui.arp_down && !panel_held(B_ARP)) {
+        if (!ui.arp_long) {
+            arp.on = !arp.on;
+            msg(arp.on ? "ARP ON" : "ARP OFF", 0);
+        }
+        ui.arp_down = 0;
+    }
+    if (pressed & panel_mask(B_ENV))
+        set_page(PG_ENV);
+    if (pressed & panel_mask(B_LFO))
+        set_page(PG_LFO);
+    if (pressed & panel_mask(B_FX))
+        set_page(PG_REV);
+    if (pressed & panel_mask(B_GLO))
+        set_page(PG_GLO);
+    if (pressed & panel_mask(B_OCTDN) && prm[P_OCT] > 0u) {
+        prm[P_OCT]--;
+        snum(cat(b, "OCTAVE "), (int32_t)prm[P_OCT] - 3);
         msg(b, 0);
     }
-    if (pressed & panel_mask(B_OCTUP) && syn.octave < OCT_MAX) {
-        syn.octave++;
-        snum(cat(b, "OCTAVE "), syn.octave);
+    if (pressed & panel_mask(B_OCTUP) && prm[P_OCT] < 6u) {
+        prm[P_OCT]++;
+        snum(cat(b, "OCTAVE "), (int32_t)prm[P_OCT] - 3);
         msg(b, 0);
     }
     if (pressed & panel_mask(B_EDIT)) {
         rx.reset_req = 1;
 #if FELUCCA_UAC
-        uac.underruns = uac.overruns = uac.missed = 0;   /* (main loop: a count lost to a race is harmless) */
+        uac.underruns = uac.overruns = uac.missed = 0;
 #endif
         msg("COUNTERS RESET", 0);
+    }
+    if (pressed & panel_mask(B_SAVE)) {          /* ~50 ms: the audio fades out and in around the erase */
+        ui.saved = data_save() ? -1 : 1;
+        msg(ui.saved > 0 ? "SAVED: EVERY SETTING" : "SAVE FAILED", ui.saved < 0);
     }
     if (pressed & panel_mask(B_HOME)) {
         ui.home_t0 = fm1_ms;
         ui.home_down = 1;
+        set_page(PG_VOC);
     }
     if (!panel_held(B_HOME))
         ui.home_down = 0;
@@ -439,29 +570,30 @@ static void ui_buttons(void)
         usb_audio_off();
 }
 
-static void ui_meters(void)                      /* the peaks since the last frame -> bars and holds; the bands */
+static void ui_meters(void)
 {
     uint32_t k;
     for (k = 0; k < NPK; k++) {
-        int32_t p = snd.pk_pub[k], px = db10_px(peak_db10(p));
+        int32_t p = snd.pk_pub[k], px = db10_px(peak_db10(p), BAR_W);
         ui.px[k] = px;
-        ui.hot[k] = p >= 29204;                  /* -1 dBFS */
+        ui.hot[k] = p >= 29204;
         if (px >= ui.hold[k]) {
             ui.hold[k] = px;
             ui.hold_t[k] = fm1_ms;
         } else if (fm1_ms - ui.hold_t[k] > 1000u)
             ui.hold[k] = ui.hold[k] > 3 ? ui.hold[k] - 3 : 0;
     }
-    snd.pk_req = 1;                              /* the ISR publishes the next peaks at its next block */
-    for (k = 0; k < VB; k++)                     /* 0 .. 255 (60 dB) -> 0 .. 56 px, in 4 px steps (fewer redraws) */
+    snd.pk_req = 1;
+    for (k = 0; k < VB; k++)
         ui.band_h[k] = (uint8_t)(vc.pub_env[k] * BAND_MAX_H / 255u & ~3u);
 }
 
-static void ui_leds(void)                        /* held buttons, REC while frozen, the keys whose voice sounds */
+static void ui_leds(void)                        /* held buttons; REC frozen, SEQ hold, ARP on; the keys that sound */
 {
     uint32_t b, k;
     for (b = 0; b < NB; b++)
-        fm1_led_key(panel.btn[b], panel_held(b) || (b == B_REC && vc.freeze));
+        fm1_led_key(panel.btn[b], panel_held(b) || (b == B_REC && vc.freeze) || (b == B_SEQ && arp.hold) ||
+                                      (b == B_ARP && arp.on));
     for (k = 0; k < 27u; k++)
         fm1_led_key(14u + k, (int)((syn.lit >> k) & 1u));
 }
@@ -469,9 +601,9 @@ static void ui_leds(void)                        /* held buttons, REC while froz
 static void ui_init(void)
 {
     palette_set(PAL_ICE);
-    ui.drawn = 0;
+    ui.drawn_page = 0xFF;
+    ui.page = PG_VOC;
     ui.t0 = fm1_ms;
-    vc.k_gain = K_GAIN0;
 }
 
 static void ui_frame(void)
@@ -484,7 +616,7 @@ static void ui_frame(void)
     ui_leds();
     if (app_redraw) {
         app_redraw = 0;
-        ui.drawn = 0;
+        ui.drawn_page = 0xFF;
     }
     ui_draw();
 }

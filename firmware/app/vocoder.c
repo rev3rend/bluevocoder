@@ -20,7 +20,7 @@
  * Unlike the export, which computes exp and cos per band per sample, the cosines are constants here and r is
  * recomputed once per block (32 frames) from the smoothed Q. The loop runs band by band over the block, so a band's
  * state stays in registers. Everything an ISR touches is FM1_FPU (platform.h: an unmarked float helper would run as
- * soft float). The main loop never computes a float: it sets the knob values (0 .. 100), the ISR maps them. */
+ * soft float). The main loop never computes a float: it sets the knob values (prm[], 0 .. 100), the ISR maps them. */
 #define VB 16                    /* bands */
 #define VC_FS 44100.0f
 #define VC_QSMOOTH 0.0042742627f /* gen: sin(188.5 / sr), the Q smoothing's coefficient */
@@ -67,8 +67,7 @@ static struct {
     float nenv;                  /* the noise's follower */
     uint32_t rng;
     uint8_t started;             /* the smoothing starts at the first Q (gen starts at 0: a ~100 ms sweep) */
-    /* set by the main loop (ui.c), read per block */
-    volatile uint8_t k_res, k_gain, k_noise, k_spread;   /* KNOB 1..4, 0 .. 100 */
+    /* the knobs: prm[P_RES .. P_SPREAD] (params.c), read per block */
     volatile uint8_t freeze;     /* REC: the envelopes held */
     /* or, for the tests: gen's own values (q >= 0 overrides the knobs) */
     float t_q, t_gain, t_noise, t_spread;
@@ -114,10 +113,10 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
         noise = vc.t_noise;
         sp = (uint32_t)(vc.t_spread * 100.0f + 0.5f);
     } else {                                     /* the knobs, 0 .. 1 onto gen's ranges */
-        qt = 15.0f + 0.35f * (float)vc.k_res;
-        gain = 1.0f + 0.49f * (float)vc.k_gain;
-        noise = 0.01f * (float)vc.k_noise;
-        sp = vc.k_spread;
+        qt = 15.0f + 0.35f * (float)prm[P_RES];
+        gain = 1.0f + 0.49f * (float)prm[P_GAIN];
+        noise = 0.01f * (float)prm[P_NOISE];
+        sp = prm[P_SPREAD];
     }
     sp = sp > 100u ? 100u : sp;
     comp = VC_SPREAD_COMP[sp];
