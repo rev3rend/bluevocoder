@@ -113,12 +113,48 @@ Nothing in v0.1.
   audio input and output; no dropouts; the CLOCK reads a few hundred ppm negative (the FM-1's clock faster than
   the Mac's, as expected). The Max patch measures a round trip of 800..1200 samples with a 32-sample I/O vector
   (~700..1100 samples, 16..25 ms, beyond the Mac's own two vectors). Then: renamed "Blue Vocoder FM-1" (installed: macOS shows the new name).
-- **Then:** the vocoder: the author's DSP algorithm, the carrier polysynth, controls, presets: specified with the
-  author against what v0.1 measured. Already asked for (2026-11-27):
+- **v0.2: the vocoder, first sound** (specified 2026-11-27, below: "v0.2").
+- **Later** (asked for 2026-11-27):
   - **Output routing:** internal (the speaker, or the headphone jack when headphones are in: the FM-1 mutes its
     speaker in hardware then, confirmed on the unit), USB (the stream to the host), or both. The control and
     whether it is stored: to decide then.
   - Keep the USB product name "Blue Vocoder FM-1" (the installers need its "FM-1").
+  - A menu option: the modulator from the left channel only, and a sidecar carrier ("program") on the right that
+    bypasses the synth.
+  - A "spread" parameter: the bands across the stereo field.
+  - `gain` into an overdrive-type stage for more push; the noise perhaps moved into the synth.
+  - The carrier synth's envelope and filter; stored settings.
+
+## v0.2: the vocoder, first sound
+
+The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Vocoder.cpp` exported by gen~,
+`vocoderchannel.gendsp`, `genreson.gendsp`, `lukevocoder.maxpat`), reimplemented for the FM-1 (not the exported code):
+
+- **Carrier** (gen's in 1): the internal synth. **Modulator** (in 2): the USB input, L + R summed (mono).
+- **16 bands**, constant Q, centers 104.5, 179.5, 226, 284.5, 358.5, 452, 569.5, 717.5, 904, 1139, 1435, 1808,
+  2260, 2852, 3616, 4556 Hz. Per band: the modulator through a two-pole resonator (gen's `reson`:
+  y = (1 − r)(x − r·x[n−2]) + 2r·cos ω·y[n−1] − r²·y[n−2], r = exp(−2π·(Fc / Q) / sr)), its absolute value through an
+  envelope follower (`slide`: up 2 ms, down 20 ms), a latch (the freeze), times the carrier through the same
+  resonator, DC-blocked. The 16 summed; mono out to both sides.
+- **Q** from `res`, smoothed by three one-pole filters (gen: coefficient sin(188.5 / sr), ~30 Hz).
+- **Carrier stage:** carrier × `gain`, plus white noise × `noise` × an envelope follower on the gained carrier (up
+  10 samples, down 400).
+- **Controls:** KNOB 1 `res` (Q 15..50, default 15), KNOB 2 `gain` (1..50, default 5), KNOB 3 `noise` (0..1, default
+  0), each a 0..1 knob mapped linearly onto gen's range (to be tuned by ear). **REC** toggles the **freeze** (gen's
+  `sw1`: the envelopes held: speak a vowel, hold its shape, play through it), REC's LED lit while frozen. KNOB 4
+  free. MASTER: the internal output's level.
+- **The synth (test carrier):** a sawtooth, **16 voices**, played by the keys (OCT− / OCT+ shift octaves) and by
+  MIDI notes in (any channel); the keys also send their notes out over USB-MIDI. No envelope, no filter: notes on
+  and off, with only a band-limited saw (PolyBLEP) and a 2 ms ramp at note-on and -off against clicks. The oldest
+  voice is taken when all 16 sound.
+- **Output:** the vocoder to the internal output (MASTER) and to USB (unity), for recording in Max; the
+  internal / USB / both choice to follow.
+- **Implementation:** single-precision float on the FPU (`FM1_FPU`). The band coefficients are recomputed per
+  32-frame block from the smoothed Q, not per sample as the export does (its exp and cos per band per sample). The
+  same signals through the author's export (compiled on the computer, outside the repo) and through the FM-1's
+  code are compared in the host tests, against stored reference output.
+- **Screen:** the stream from the host (state, dropouts), the 16 bands' envelopes as bars (held while frozen),
+  `res` / `gain` / `noise`, FREEZE, the voices sounding, the octave, the output meter.
 
 ## Before the first install
 
