@@ -69,7 +69,9 @@ static FM1_FPU float sy_exp2(float x)            /* 2^x, -24 < x < 24: no libm *
 }
 
 /* PolyBLEP: the step's correction near t = 0 (t in 0 .. 1; rdt = 1 / dt, once a block: no divide per sample) */
-static FM1_FPU float sy_blep(float t, float dt, float rdt)
+#define SY_HOT __attribute__((always_inline)) inline   /* the per-sample helpers: -Os would leave them as calls */
+
+static FM1_FPU SY_HOT float sy_blep(float t, float dt, float rdt)
 {
     if (t < dt) {
         t *= rdt;
@@ -247,8 +249,8 @@ typedef struct {                 /* a block's settings, mapped once from prm[] *
 } syn_set_t;
 
 /* one oscillator, one sample: the pulse (PolyBLEP at its edges) and its integral; WAVE crossfades */
-static FM1_FPU float osc_tick(uint32_t *ph, float *c, uint32_t inc, float w, float wave, float norm, float dt,
-                              float rdt)
+static FM1_FPU SY_HOT float osc_tick(uint32_t *ph, float *c, uint32_t inc, float w, float wave, float norm, float dt,
+                                     float rdt)
 {
     float t = (float)(*ph >> 8) * (1.0f / 16777216.0f), u, t2, tri;
     u = t < w ? 1.0f : -1.0f;

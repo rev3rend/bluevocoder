@@ -230,6 +230,11 @@ second press to GLOBAL, ARP held to ARP.
 **MIX** (added 2026-11-27; renamed 2026-11-28): CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator: the
 USB input's L + R / 2), 0..100 %; defaults 0 %, 100 %, 0 %.
 
+**CPU** (2026-11-28): with six notes the render overran its half buffer (>300 DROPS in 10 s, glitches). The
+disassembly showed the synth's per-sample helpers (`osc_tick`, `sy_blep`) left as calls by `-Os` (two oscillator
+calls and four PolyBLEP calls per voice per sample, ~250 instructions a voice-sample); now forced inline
+(`SY_HOT`): the voice loop ~120 instructions, no calls (estimated 2.5..3x cheaper a voice). To be measured on the unit.
+
 **USB audio under load** (found 2026-11-28: the dry PROGRAM garbled, breaking up): the platform's USB poll (2 kHz,
 TIMER5) waited for the render to end; at v0.3's load a render takes ~1.2 ms of each 2.9 ms half, longer than the host's
 1 ms between packets, so a packet was overwritten before it was read (a jump in the audio; the vocoder's slow

@@ -6,5 +6,5 @@ fm1_timer5_irq 29213
 aud_fade_half 17
 vc_process 495
 snd_vocode 69
-syn_block 494
+syn_block 1079
 fx_block 313
