@@ -128,7 +128,7 @@ Nothing in v0.1.
 The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Vocoder.cpp` exported by gen~,
 `vocoderchannel.gendsp`, `genreson.gendsp`, `lukevocoder.maxpat`), reimplemented for the FM-1 (not the exported code):
 
-- **Carrier** (gen's in 1): the internal synth. **Modulator** (in 2): the USB input, L + R summed (mono).
+- **Carrier** (gen's in 1): the internal synth. **Modulator** (in 2): the USB input's channel 1 (left; L + R summed until 2026-11-28).
 - **16 bands**, constant Q, centers 104.5, 179.5, 226, 284.5, 358.5, 452, 569.5, 717.5, 904, 1139, 1435, 1808,
   2260, 2852, 3616, 4556 Hz. Per band: the modulator through a two-pole resonator (gen's `reson`:
   y = (1 − r)(x − r·x[n−2]) + 2r·cos ω·y[n−1] − r²·y[n−2], r = exp(−2π·(Fc / Q) / sr)), its absolute value through an
@@ -228,7 +228,7 @@ SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump
 second press to GLOBAL, ARP held to ARP.
 
 **MIX** (added 2026-11-27; renamed 2026-11-28): CARRIER (the dry synth), VOCODER, PROGRAM (the dry modulator: the
-USB input's L + R / 2), 0..100 %; defaults 0 %, 100 %, 0 %.
+USB input's channel 1, left), 0..100 %; defaults 0 %, 100 %, 0 %.
 
 **CPU** (2026-11-28): with six notes the render overran its half buffer (>300 DROPS in 10 s, glitches). The
 disassembly showed the synth's per-sample helpers (`osc_tick`, `sy_blep`) left as calls by `-Os` (two oscillator
@@ -248,9 +248,8 @@ v0.1). The vocoder's page keeps the bands, the meters and the status; the others
 
 **Output routing** (GLOBAL): INTERNAL (the speaker / headphones only), USB (the stream to the host only), BOTH.
 
-**Input** (GLOBAL, added 2026-11-28, above OUTPUT): INTERNAL (default): the carrier is the synth, the modulator (and
-PROGRAM) the USB input's L + R / 2. EXTERNAL: the carrier is USB input channel 2 (right), the modulator and PROGRAM
-channel 1 (left) alone; the synth is off (its notes end, it costs nothing, the keys do nothing; the status row shows
+**Input** (GLOBAL, added 2026-11-28, above OUTPUT): the modulator (and PROGRAM) is always USB input channel 1 (left).
+INTERNAL (default): the carrier is the synth. EXTERNAL: the carrier is USB input channel 2 (right); the synth is off (its notes end, it costs nothing, the keys do nothing; the status row shows
 EXT); MIX's CARRIER is then the dry external carrier, and the vocoder's noise follows it. Stored with the settings.
 
 **CPU:** 8 voices of two oscillators and a filter is about the vocoder's work again: a full chord may peak at

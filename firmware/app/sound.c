@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* The audio ISR's part (docs/SPEC.md "v0.3"): MIDI in to the synth, the synth (synth.c) as the carrier, the USB
- * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread); the MIX page's
+ * input's channel 1 (usbin.c, left) as the modulator, the vocoder (vocoder.c, stereo by its spread); the MIX page's
  * levels: the vocoder (x MAKEUP), the dry synth and the dry voice (the modulator), summed; the reverb (fx.c) on that
  * sum; a soft clip; then the output as GLOBAL's OUTPUT routes it: INTERNAL (the speaker and the headphones, at the
  * MASTER level), USB (back to the host, at unity), or BOTH. */
@@ -55,8 +55,8 @@ static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5
 }
 
 /* the modulator (and, INPUT EXTERNAL, the carrier) to float, the vocoder (snd.car the carrier), the mix, the reverb,
- * the output back to Q15 (into echo). INPUT INTERNAL: the carrier is the synth (already in snd.car), the modulator the
- * USB input's L + R / 2. EXTERNAL: the carrier is USB channel 2 (right), the modulator channel 1 (left) alone */
+ * the output back to Q15 (into echo). The modulator (and PROGRAM) is always USB channel 1 (left). INPUT INTERNAL: the
+ * carrier is the synth (already in snd.car); EXTERNAL: the carrier is USB channel 2 (right) */
 static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
 {
     float mod[CTL], ol[CTL], or_[CTL];
@@ -65,11 +65,9 @@ static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
     int ext = prm[P_INPUT] != 0u;
     for (i = 0; i < n; i++) {
         float a;
-        if (ext) {
-            mod[i] = (float)snd.in[2u * i] * (1.0f / 32768.0f);
-            snd.car[i] = (float)snd.in[2u * i + 1u] * (1.0f / 32768.0f);
-        } else
-            mod[i] = (float)(snd.in[2u * i] + snd.in[2u * i + 1u]) * (0.5f / 32768.0f);   /* L + R summed */
+        mod[i] = (float)snd.in[2u * i] * (1.0f / 32768.0f);   /* channel 1 (left) */
+        if (ext)
+            snd.car[i] = (float)snd.in[2u * i + 1u] * (1.0f / 32768.0f);   /* channel 2 (right) */
         a = snd.car[i] < 0.0f ? -snd.car[i] : snd.car[i];
         cpk = a > cpk ? a : cpk;
     }
@@ -143,7 +141,7 @@ static void snd_block(int32_t *out, uint32_t n)
     if (prm[P_OUT] == OUT_USB)                   /* the routing: the speaker gets nothing (MASTER to 0) */
         master = 0;
     for (i = 0; i < n; i++) {
-        int32_t m = prm[P_INPUT] ? snd.in[2u * i] : (snd.in[2u * i] + snd.in[2u * i + 1u]) >> 1, c = snd.car_pk;
+        int32_t m = snd.in[2u * i], c = snd.car_pk;   /* (the modulator: channel 1) */
         int32_t el = snd.echo[2u * i], er = snd.echo[2u * i + 1u], e = IABS(el) > IABS(er) ? IABS(el) : IABS(er);
         out[2u * i] = sat16(el * master >> 8);
         out[2u * i + 1u] = sat16(er * master >> 8);

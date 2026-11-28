@@ -654,7 +654,7 @@ static void output(void)
     prm[P_LMOD] = 100;
     host_render(buf, 4096);
     host_render(buf, 4096);
-    check("PROGRAM 100 %: the dry voice heard (the input's L + R / 2)", peak(buf, 4096, 2) > 3000);
+    check("PROGRAM 100 %: the dry voice heard (the input's channel 1)", peak(buf, 4096, 2) > 3000);
     prm[P_LVOC] = 0;                             /* (the voice through the reverb, the vocoder off) */
     prm[P_RVMIX] = 100;
     prm[P_RVSIZE] = 80;
@@ -716,7 +716,7 @@ static void output(void)
             uac_out_packet(p, CTL);
             host_render(buf + 2u * CTL * (b2 % 32u), CTL);
         }
-        check("INTERNAL: PROGRAM is L + R / 2 again (16500)", abs(buf[2u * 1000u] - 16500) < 100);
+        check("INTERNAL: PROGRAM is channel 1 alone too (3000)", abs(buf[2u * 1000u] - 3000) < 30);
     }
     fm1_in.notes = 0;
     prm_defaults();
