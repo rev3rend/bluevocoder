@@ -122,7 +122,6 @@ Nothing in v0.1.
   - A menu option: the modulator from the left channel only, and a sidecar carrier ("program") on the right that
     bypasses the synth.
   - `gain` into an overdrive-type stage for more push; the noise perhaps moved into the synth.
-  - The carrier synth's envelope and filter; stored settings.
 
 ## v0.2: the vocoder, first sound
 
@@ -168,6 +167,69 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
   31 %** is the 16-band filter bank, so the synth, the USB streams and the rest take ~10 %: ~59 % left.
 - **Install from the shell:** `python3 tools/fm1_install.py build/firmware.fwsc` with Miniconda's `python3` (it has
   `mido` and `python-rtmidi`), as in the author's other FM-1 projects.
+
+## v0.3: the carrier synth, pages, reverb (specified 2026-11-27)
+
+The test saw becomes a Jupiter-style synth; the vocoder (v0.2) is unchanged and its noise stays in the vocoder (so
+a user-supplied carrier later gets it too); a tight stereo reverb after the vocoder.
+
+**Voices:** 8, each two oscillators → a 2-pole non-resonant low-pass → an amplifier. Played by the keys (OCT− / OCT+)
+and MIDI notes in; the oldest voice is taken when all 8 sound. Float on the FPU.
+
+**Oscillators** (both alike): WAVE crossfades the saw side into the pulse side; SHAPE is the saw's symmetry (0 a
+rising saw, 0.5 a triangle, 1 a falling saw) and the pulse's width (0.5 square; kept within 3..97 %). Both sides
+come from one band-limited pulse (PolyBLEP): the pulse itself, and its integral (a leaky, level-normalised
+integrator: the variable-symmetry saw / triangle), so every shape is alias-free. Oscillator 2: COARSE −24..+24
+semitones, FINE −50..+50 cents from oscillator 1. MIX: 0 oscillator 1 only, 0.5 both, 1 oscillator 2 only.
+
+**Filter** (per voice): a 2-pole low-pass, non-resonant (Butterworth, Q 0.707), as a state-variable filter. CUTOFF
+20 Hz..18 kHz (exponential); KEY TRACK 0..100 % of oscillator 1's pitch (100 %: the cutoff follows the note, an
+octave a octave, from C4); ENV the ADSR into the cutoff, 0..+6 octaves; LFO the LFO into it, 0..±3 octaves.
+Coefficients per voice per 32-frame block.
+
+**ADSR** (one setting, a running envelope per voice): ATTACK 1 ms..5 s, DECAY 1 ms..5 s, SUSTAIN 0..1, RELEASE
+1 ms..8 s (exponential curves); the amplifier's envelope and, by ENV, the cutoff's.
+
+**LFO** (one, shared, free-running): RATE 0.05..20 Hz (exponential); SHAPE sine, rising saw, falling saw, triangle,
+square, random (sample and hold, a new value each cycle), a detent each on KNOB 2. VIBRATO 0..±1 semitone on both
+oscillators; the filter's amount is FILTER's LFO; VCA 0..1 crossfades the amplifier from the ADSR (0) to the LFO
+(1: the level follows the LFO, 0..1, while a key is held, with the ADSR's release after). Later: MIDI clock sync
+and routes to the vocoder's parameters.
+
+**Arpeggiator and hold** (Solinaesque's, without chord memory): ARP tap on / off, ARP held 0.5 s its page; modes
+up, down, up-down, random, as played; rate 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32; octaves 1..4; gate 10..100 %; the
+internal tempo 40..240 BPM (ARP held + PRESETS); MIDI clock in followed while it comes (start / stop / continue).
+SEQ toggles hold (the released keys keep sounding; a new chord after all keys are up replaces the held one). The
+keys' notes, or the arp's, go out over USB-MIDI. Later: PLAY as the transport, MIDI clock out.
+
+**Reverb** (stereo, after the vocoder and spread): Solinaesque's four-line feedback delay network behind two
+allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, SIZE 0..1 (the decay), DAMP 0..1
+(the high end's loss). Lines 1 + 3 left, 2 + 4 right. Tails end in exact silence.
+
+**Pages** (KNOB 1..4 each):
+
+| Page | KNOB 1 | KNOB 2 | KNOB 3 | KNOB 4 |
+| --- | --- | --- | --- | --- |
+| VOCODER (home) | RES | GAIN | NOISE | SPREAD |
+| OSC 1 | WAVE | SHAPE | MIX | — |
+| OSC 2 | WAVE | SHAPE | COARSE | FINE |
+| FILTER | CUTOFF | KEY TRACK | ENV | LFO |
+| ENV | ATTACK | DECAY | SUSTAIN | RELEASE |
+| LFO | RATE | SHAPE | VIBRATO | VCA |
+| ARP | MODE | RATE | OCTAVES | GATE |
+| REVERB | MIX | SIZE | DAMP | — |
+| GLOBAL | OUTPUT: INTERNAL / USB / BOTH | — | — | — |
+
+SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB), GLO (GLOBAL) jump to theirs, ARP held to
+ARP. REC: the freeze (as v0.2); SEQ: hold; ARP: the arp; OCT− / OCT+: the octave; EDIT: the counters; SAVE: store
+every setting (one record, loaded at power-on; SAVED / SAVE FAILED shown); HOME at power-on: USB MIDI only (as
+v0.1). The vocoder's page keeps the bands, the meters and the status; the others show their four values with bars.
+
+**Output routing** (GLOBAL): INTERNAL (the speaker / headphones only), USB (the stream to the host only), BOTH.
+
+**CPU:** 8 voices of two oscillators and a filter is about the vocoder's work again: a full chord may peak at
+~70..80 % with the vocoder, USB and the reverb; voices cost only while sounding. Measured in the emulator first,
+then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 
 ## Before the first install
 
