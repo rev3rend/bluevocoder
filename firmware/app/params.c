@@ -18,7 +18,7 @@ enum {
     P_OCT,                                       /* the keys' octave, 0..6 = -3..+3 */
     NPRM
 };
-enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED };   /* how a value is shown */
+enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT };   /* how a value is shown */
 enum { PG_VOC, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_ARP, PG_REV, PG_GLO, NPAGES };
 
 typedef struct {
@@ -34,13 +34,13 @@ static const char *const OUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 static const char *const ARPO_N[4] = {"1", "2", "3", "4"};
 
 static const prm_t PRM[NPRM] = {
-    [P_RES] = {"RES", 0, 100, 0, F_N01, 0},      [P_GAIN] = {"GAIN", 0, 100, 8, F_N01, 0},
-    [P_NOISE] = {"NOISE", 0, 100, 0, F_N01, 0},  [P_SPREAD] = {"SPREAD", 0, 100, 0, F_N01, 0},
+    [P_RES] = {"RES", 0, 100, 50, F_N01, 0},     [P_GAIN] = {"GAIN", 0, 100, 50, F_N01, 0},
+    [P_NOISE] = {"NOISE", 0, 100, 20, F_N01, 0}, [P_SPREAD] = {"SPREAD", 0, 100, 50, F_N01, 0},
     [P_W1] = {"WAVE", 0, 100, 0, F_N01, 0},      [P_S1] = {"SHAPE", 0, 100, 0, F_N01, 0},
     [P_MIX] = {"MIX", 0, 100, 50, F_N01, 0},
     [P_W2] = {"WAVE", 0, 100, 0, F_N01, 0},      [P_S2] = {"SHAPE", 0, 100, 0, F_N01, 0},
     [P_COARSE] = {"COARSE", 0, 48, 24, F_SEMI, 0},   [P_FINE] = {"FINE", 0, 100, 56, F_CENT, 0},
-    [P_CUT] = {"CUTOFF", 0, 100, 100, F_HZ, 0},  [P_KEYT] = {"KEY TRACK", 0, 100, 0, F_PCT, 0},
+    [P_CUT] = {"FILTER", 0, 100, 50, F_FILT, 0}, [P_KEYT] = {"KEY TRACK", 0, 100, 0, F_PCT, 0},
     [P_FENV] = {"ENV", 0, 100, 0, F_N01, 0},     [P_FLFO] = {"LFO", 0, 100, 0, F_N01, 0},
     [P_ATK] = {"ATTACK", 0, 100, 0, F_MS, 0},    [P_DEC] = {"DECAY", 0, 100, 50, F_MS, 0},
     [P_SUS] = {"SUSTAIN", 0, 100, 100, F_N01, 0},   [P_REL] = {"RELEASE", 0, 100, 25, F_MS, 0},
@@ -100,8 +100,11 @@ static uint32_t exp2_q(uint32_t x100, uint32_t base)   /* base x 2^(x100 / 100) 
     return v;
 }
 
-/* the units: CUTOFF 20 Hz x 900^(v/100) (log2 900 = 9.814); LFO RATE 0.05 Hz x 400^(v/100) (log2 400 = 8.644);
- * ATTACK / DECAY 1 ms x 5000^(v/100) (12.288); RELEASE 1 ms x 8000^(v/100) (12.966) */
+/* the units: FILTER (Percolator's one knob) 0..49 a low-pass, 199 Hz x 2^(6.5 v / 50) (18 kHz at the middle), 50 off,
+ * 51..100 a high-pass, 20 Hz x 2^(8 (v - 50) / 50) (5.1 kHz at 100); LFO RATE 0.05 Hz x 400^(v/100) (log2 400 =
+ * 8.644); ATTACK / DECAY 1 ms x 5000^(v/100) (12.288); RELEASE 1 ms x 8000^(v/100) (12.966). v0.3's CUTOFF (20 Hz x
+ * 900^(v/100)) only to convert an older record (data.c) */
+static uint32_t filt_hz(uint32_t v) { return v < 50u ? exp2_q(v * 13u, 199u) : exp2_q((v - 50u) * 16u, 20u); }
 static uint32_t cut_hz(uint32_t v) { return exp2_q(v * 9814u / 1000u, 20u); }
 static uint32_t lrate_mhz(uint32_t v) { return exp2_q(v * 8644u / 1000u, 50u); }   /* (milli-Hz) */
 static uint32_t env_ms(uint32_t v, int rel) { return exp2_q(v * (rel ? 12966u : 12288u) / 1000u, 1000u) / 1000u; }

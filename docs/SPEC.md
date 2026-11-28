@@ -182,10 +182,13 @@ come from one band-limited pulse (PolyBLEP): the pulse itself, and its integral 
 integrator: the variable-symmetry saw / triangle), so every shape is alias-free. Oscillator 2: COARSE −24..+24
 semitones, FINE −50..+50 cents from oscillator 1. MIX: 0 oscillator 1 only, 0.5 both, 1 oscillator 2 only.
 
-**Filter** (per voice): a 2-pole low-pass, non-resonant (Butterworth, Q 0.707), as a state-variable filter. CUTOFF
-20 Hz..18 kHz (exponential); KEY TRACK 0..100 % of oscillator 1's pitch (100 %: the cutoff follows the note, an
-octave a octave, from C4); ENV the ADSR into the cutoff, 0..+6 octaves; LFO the LFO into it, 0..±3 octaves.
-Coefficients per voice per 32-frame block.
+**Filter** (per voice; changed 2026-11-27 to Percolator's one-knob form): FILTER 0..0.5 a low-pass from 199 Hz up to
+18 kHz, 0.5 off (bypassed), 0.5..1 a high-pass from 20 Hz up to 5.1 kHz; 2-pole, non-resonant (Q 0.707), a TPT
+state-variable filter (high-pass = x − k·band − low). KEY TRACK 0..100 % of oscillator 1's pitch (the cutoff follows
+the note from C4); ENV the ADSR, 0..+6 octaves; LFO 0..±3 octaves: in either mode they move the cutoff up (the
+envelope opens a low-pass and thins a high-pass); at OFF nothing. Coefficients per voice per 32-frame block. The
+page's bar grows from the middle (LP left, HP right). A v0.3 settings record's CUTOFF loads as the nearest
+low-pass (fully open: OFF; record version 2).
 
 **ADSR** (one setting, a running envelope per voice): ATTACK 1 ms..5 s, DECAY 1 ms..5 s, SUSTAIN 0..1, RELEASE
 1 ms..8 s (exponential curves); the amplifier's envelope and, by ENV, the cutoff's.
@@ -213,7 +216,7 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | VOCODER (home) | RES | GAIN | NOISE | SPREAD |
 | OSC 1 | WAVE | SHAPE | MIX | — |
 | OSC 2 | WAVE | SHAPE | COARSE | FINE |
-| FILTER | CUTOFF | KEY TRACK | ENV | LFO |
+| FILTER | FILTER (LP / OFF / HP) | KEY TRACK | ENV | LFO |
 | ENV | ATTACK | DECAY | SUSTAIN | RELEASE |
 | LFO | RATE | SHAPE | VIBRATO | VCA |
 | ARP | MODE | RATE | OCTAVES | GATE |
@@ -238,7 +241,8 @@ then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 - ATTACK is the time to the peak (the curve aims at 1.2 and stops at 1); DECAY and RELEASE reach −35 dB in their
   time. The LFO's VCA: the amplifier = the envelope × (1 − VCA + VCA × the LFO's 0..1), so at 1 a sustained note
   follows the LFO and the release still ends it.
-- The defaults: oscillator 2 at +6 cents (a slight Jupiter-style beat), MIX 0.5, the filter open, ADSR 1 ms /
+- The vocoder's defaults (2026-11-27): RES 0.5, GAIN 0.5, NOISE 0.2, SPREAD 0.5.
+- The defaults: oscillator 2 at +6 cents (a slight Jupiter-style beat), MIX 0.5, the filter off, ADSR 1 ms /
   70 ms / 1 / 90 ms, LFO 1 Hz sine at 0, arp up 1/16 1 octave 50 % at 120 BPM, reverb 0.2 / 0.4 / 0.5, output BOTH.
 - Reverb lines 1031, 1153, 1301, 1489 samples (23..34 ms), allpasses 241 and 83; 20 KB of pool.
 - The settings record: a version byte, then every parameter (33 bytes).

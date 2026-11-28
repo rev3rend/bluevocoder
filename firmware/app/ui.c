@@ -117,17 +117,23 @@ static void prm_text(char *b, uint32_t id)
     case F_PCT: cat(unum(b, v), " %"); break;
     case F_BPM: cat(unum(b, v), " BPM"); break;
     case F_OCTN: snum(b, (int32_t)v - 3); break;
-    case F_HZ:
-        if (id == P_LRATE) {                     /* milli-Hz */
-            uint32_t m = lrate_mhz(v);
-            p = m < 10000u ? fix(b, m / 10u, 100u) : fix(b, m / 100u, 10u);
-            cat(p, " HZ");
-        } else {
-            uint32_t h = cut_hz(v);
-            p = h < 1000u ? unum(b, h) : fix(b, h / 100u, 10u);
-            cat(p, h < 1000u ? " HZ" : " KHZ");
-        }
+    case F_HZ: {                                 /* the LFO's rate, milli-Hz */
+        uint32_t m = lrate_mhz(v);
+        p = m < 10000u ? fix(b, m / 10u, 100u) : fix(b, m / 100u, 10u);
+        cat(p, " HZ");
         break;
+    }
+    case F_FILT: {                               /* LP 1.2 KHZ / OFF / HP 320 HZ */
+        uint32_t h = filt_hz(v);
+        if (v == 50u) {
+            str_cpy(b, "OFF", 24);
+            break;
+        }
+        p = cat(b, v < 50u ? "LP " : "HP ");
+        p = h < 1000u ? unum(p, h) : fix(p, h / 100u, 10u);
+        cat(p, h < 1000u ? " HZ" : " KHZ");
+        break;
+    }
     case F_MS: {
         uint32_t ms = env_ms(v, id == P_REL);
         p = ms < 1000u ? unum(b, ms) : fix(b, ms / 10u, 100u);
@@ -391,7 +397,12 @@ static void draw_prow(uint32_t k)                /* a knob's parameter: name, va
         cv_text(8, 2, &AF_S, PRM[id].name, T_MID);
         cv_text_r(232, 0, &AF_M, b, T_THEME, T_BG);
         cv_rect(8, 24, 224, 6, T_LINE);
-        if (w)
+        if (id == P_CUT) {                       /* centre-off (LP left, HP right): a bar from the middle, a tick there */
+            int32_t c = 8 + 112, x = 8 + w;
+            if (x != c)
+                cv_rect(x < c ? x : c, 24, x < c ? c - x : x - c, 6, T_THEME);
+            cv_rect(c - 1, 21, 2, 12, T_TEXT);
+        } else if (w)
             cv_rect(8, 24, w, 6, T_THEME);
     }
     cv_blit(0, ROW_Y + k * ROW_H);
@@ -463,7 +474,8 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
         return;
     prm[id] = (uint8_t)v;
     ui.saved = 0;
-    int named = ui.page != PG_VOC && ui.page != PG_GLO;   /* "OSC 2 COARSE +7 ST"; on VOCODER just "RES 0.25" */
+    int named = ui.page != PG_VOC && ui.page != PG_GLO && id != P_CUT;   /* "OSC 2 COARSE +7 ST"; "RES 0.25";
+                                                                          * "FILTER LP 592 HZ" (not FILTER FILTER) */
     p = named ? cat(cat(b, PAGE_NAME[ui.page]), " ") : b;
     p = cat(cat(p, PRM[id].name), " ");
     prm_text(p, id);

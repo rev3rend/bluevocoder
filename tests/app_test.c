@@ -170,7 +170,7 @@ static void power_cycle(void)
     host_frame();
 }
 
-static void plain_synth(void)                    /* oscillator 1 alone, a saw, the filter open, no reverb */
+static void plain_synth(void)                    /* oscillator 1 alone, a saw, the filter off, no reverb */
 {
     prm_defaults();
     prm[P_MIX] = 0;
@@ -327,15 +327,38 @@ static void synth(void)
     prm[P_FINE] = 50;
     prm[P_MIX] = 0;
 
-    /* the filter */
+    /* the filter: Percolator's one knob, LP / off / HP */
     {
-        double open, closed, tracked;
+        double open, closed, tracked, hp;
         render_car(n);
         open = frms(carb + 4096, 8192);
-        prm[P_CUT] = 30;                         /* ~150 Hz */
+        check("FILTER 0.50: off (the default)", prm[P_CUT] == 50u);
+        prm[P_CUT] = 49;                         /* LP at 16 kHz: about the same */
+        render_car(n);
+        check("FILTER 0.49: a low-pass at 16 kHz, the saw about as loud (+-5 %)",
+              fabs(frms(carb + 4096, 8192) / open - 1.0) < 0.05);
+        fm1_in.notes = 0;                        /* (F5, 698 Hz: well above the low-pass's floor of 199 Hz) */
+        render_car(8192);
+        fm1_in.notes = 1u << 24;
+        prm[P_CUT] = 50;
+        render_car(n);
+        open = frms(carb + 4096, 8192);
+        prm[P_CUT] = 0;                          /* LP 199 Hz */
         render_car(n);
         closed = frms(carb + 4096, 8192);
-        check("CUTOFF 0.30 (~150 Hz): the saw much quieter (< 0.5 x)", closed < 0.5 * open);
+        check("FILTER 0 (LP 199 Hz), F5: the saw much quieter (< 0.2 x)", closed < 0.2 * open);
+        fm1_in.notes = 0;
+        render_car(8192);
+        fm1_in.notes = 1u;
+        prm[P_CUT] = 50;
+        render_car(n);
+        open = frms(carb + 4096, 8192);
+        prm[P_CUT] = 90;                         /* HP ~1.7 kHz */
+        render_car(n);
+        hp = frms(carb + 4096, 8192);
+        check("FILTER 0.90 (HP ~1.7 kHz): the saw's low end gone (< 0.3 x)", hp < 0.3 * open);
+        check("  the high-pass keeps the highs: not silent (> 0.02 x)", hp > 0.02 * open);
+        prm[P_CUT] = 5;
         prm[P_KEYT] = 100;                       /* (keyt: + (note - 60) / 12 octaves) */
         fm1_in.notes = 0;
         render_car(8192);
@@ -348,13 +371,14 @@ static void synth(void)
         fm1_in.notes = 1u << 24;
         render_car(n);
         check("KEY TRACK 1: a high note through a low cutoff louder than without", tracked > 2.0 * frms(carb + 4096, 8192));
-        fm1_in.notes = 0;
+        fm1_in.notes = 0;                        /* the envelope opens the low-pass (F5 at LP 199 Hz) */
         render_car(8192);
-        fm1_in.notes = 1u;
-        prm[P_FENV] = 100;                       /* the envelope opens it */
+        fm1_in.notes = 1u << 24;
+        prm[P_CUT] = 0;
+        prm[P_FENV] = 100;
         render_car(n);
-        check("ENV 1: the envelope opens the filter (louder)", frms(carb + 4096, 8192) > 2.0 * closed);
-        prm[P_CUT] = 100;
+        check("ENV 1: the envelope opens the low-pass (louder)", frms(carb + 4096, 8192) > 2.0 * closed);
+        prm[P_CUT] = 50;
         prm[P_FENV] = 0;
     }
     fm1_in.notes = 0;
@@ -579,7 +603,8 @@ static void output(void)
     {
         int32_t tail_mix0, tail_mix;
         prm[P_REL] = 0;                          /* (the voices end within a block or two; the vocoder's resonators */
-        fm1_in.notes = 0;                        /* ring a while: the reverb's tail is looked for 0.2 s after) */
+        prm[P_RES] = 0;                          /* ring a while, less at Q 15: the reverb's tail 0.2 s after) */
+        fm1_in.notes = 0;
         host_render(buf, 8192);
         host_render(buf, 4096);
         tail_mix0 = peak(buf, 4096, 2);
@@ -667,22 +692,24 @@ static void panel_pages(void)
     set_page(PG_FILT);
     host_turn(EN_K1, -50);
     host_frame();
-    check("FILTER: KNOB 1 CUTOFF 0.50 = 592 Hz shown", prm[P_CUT] == 50u && !strcmp(ui.msg, "FILTER CUTOFF 592 HZ"));
+    check("FILTER: KNOB 1 down to LP 199 HZ", prm[P_CUT] == 0u && !strcmp(ui.msg, "FILTER LP 199 HZ"));
     set_page(PG_OSC1);
     host_turn(EN_K4, 5);
     host_frame();
     check("an empty knob (OSC 1 KNOB 4): nothing", prm[P_MIX] == 50u);
     set_page(PG_VOC);
+    check("the vocoder's defaults: RES 0.5, GAIN 0.5, NOISE 0.2, SPREAD 0.5", prm[P_RES] == 50u && prm[P_GAIN] == 50u &&
+          prm[P_NOISE] == 20u && prm[P_SPREAD] == 50u);
     host_turn(EN_K1, 25);
     host_frame();
-    check("VOCODER: KNOB 1 RES 0.25 \xB7 Q 23.8", prm[P_RES] == 25u && !strcmp(ui.msg, "RES 0.25 \xB7 Q 23.8"));
+    check("VOCODER: KNOB 1 RES 0.75 \xB7 Q 41.3", prm[P_RES] == 75u && !strcmp(ui.msg, "RES 0.75 \xB7 Q 41.3"));
 
     /* the settings record */
     host_nor_erase();
     tap(B_SAVE);
     check("SAVE: stored, shown", ui.saved == 1 && !strcmp(ui.msg, "SAVED: EVERY SETTING"));
     power_cycle();
-    check("power-on: the saved settings back", prm[P_RES] == 25u && prm[P_COARSE] == 48u && prm[P_CUT] == 50u &&
+    check("power-on: the saved settings back", prm[P_RES] == 75u && prm[P_COARSE] == 48u && prm[P_CUT] == 0u &&
           prm[P_LSHAPE] == 4u && prm[P_FINE] == 46u);
     {
         uint8_t other[1 + NPRM];
@@ -708,6 +735,22 @@ static void panel_pages(void)
         power_cycle();
         check("damaged values: each back to its default, the good ones kept", prm[P_RES] == PRM[P_RES].def &&
               prm[P_TEMPO] == 200u && prm[P_LSHAPE] == 2u && prm[P_OUT] == PRM[P_OUT].def);
+    }
+    {   /* a version 1 record (v0.3): its CUTOFF becomes the nearest low-pass; 1.0 (open): off */
+        uint8_t v1[1 + NPRM];
+        uint32_t j;
+        for (j = 0; j < NPRM; j++)
+            v1[1 + j] = PRM[j].def;
+        v1[0] = 1;
+        v1[1 + P_CUT] = 60;                      /* 20 x 900^0.6 = 1182 Hz */
+        store_save(0, APP_ID, v1, sizeof v1);
+        power_cycle();
+        check("a v0.3 record: CUTOFF 0.60 (1.2 kHz) -> FILTER LP 1.1 .. 1.2 kHz (the nearest step)",
+              prm[P_CUT] == 19u || prm[P_CUT] == 20u);
+        v1[1 + P_CUT] = 100;
+        store_save(0, APP_ID, v1, sizeof v1);
+        power_cycle();
+        check("a v0.3 record: CUTOFF 1.00 (open) -> FILTER OFF", prm[P_CUT] == 50u);
     }
     flash_ok = 0;
     tap(B_SAVE);

@@ -10,8 +10,10 @@
  *               1 - w, so SHAPE 0 is a rising saw, 0.5 a triangle, 1 a falling saw, all alias-free (the integral of a
  *               band-limited pulse). WAVE crossfades saw side (0) to pulse side (1).
  *   oscillator 2 the same controls, at oscillator 1's pitch x 2^(COARSE / 12 + FINE / 1200); MIX 0 osc 1 .. 1 osc 2
- *   filter      a state-variable low-pass, Q 0.707 (Butterworth: no resonance); cutoff in octaves above 20 Hz: CUTOFF
- *               + KEY TRACK x (note - 60) / 12 + ENV x 6 x the envelope + LFO x 3 x the LFO, set per block
+ *   filter      Percolator's one-knob filter, per voice: FILTER 0 .. 0.5 a low-pass (199 Hz .. 18 kHz), 0.5 off, 0.5 ..
+ *               1 a high-pass (20 Hz .. 5.1 kHz); a state-variable filter (TPT), Q 0.707 (no resonance), its cutoff
+ *               moved in octaves by KEY TRACK x (note - 60) / 12 + ENV x 6 x the envelope + LFO x 3 x the LFO (in
+ *               either mode: the envelope opens a low-pass and thins a high-pass), set per block
  *   ADSR        exponential segments (attack aims past 1 and stops there), per block with a linear ramp across it
  *   LFO         one, free-running: sine, saw up, saw down, triangle, square, random (sample and hold); vibrato on
  *               both oscillators (+-1 semitone at 1), the filter, and VCA: the amplifier = envelope x (1 - VCA + VCA x
@@ -241,6 +243,7 @@ typedef struct {                 /* a block's settings, mapped once from prm[] *
     float w1, w2;                /* the pulses' widths w = 1 - SHAPE (2 .. 98 %) */
     float wv1, wv2;              /* WAVE: saw side 0 .. pulse side 1 */
     float mix, ratio2, vib, base_oct, keyt, fenv, flfo, vca, sus, m_atk, m_dec, m_rel, lfo;
+    uint32_t fmode;              /* the filter: 0 off, 1 low-pass, 2 high-pass */
 } syn_set_t;
 
 /* one oscillator, one sample: the pulse (PolyBLEP at its edges) and its integral; WAVE crossfades */
@@ -319,7 +322,7 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
     /* the filter: cutoff in octaves above 20 Hz, its coefficients (TPT state-variable, k = 1 / Q = sqrt 2) */
     f_oct = s->base_oct + s->keyt * ((float)v->note - 60.0f) * (1.0f / 12.0f) + s->fenv * 6.0f * e0 +
             s->flfo * 3.0f * s->lfo;
-    f_oct = f_oct < 0.0f ? 0.0f : f_oct > 9.81f ? 9.81f : f_oct;
+    f_oct = f_oct < 0.0f ? 0.0f : f_oct > 9.81f ? 9.81f : f_oct;   /* (20 Hz .. 18 kHz) */
     f = 20.0f * sy_exp2(f_oct);
     x = 3.14159265f * f / SY_FS;                 /* g = tan(x): a Pade fit, < 1 % to 18 kHz */
     g = x * (15.0f - x * x) / (15.0f - 6.0f * x * x);
@@ -331,14 +334,19 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
         float o1 = osc_tick(&v->ph1, &v->c1, inc1, w1, s->wv1, n1, dt1, r1);
         float o2 = osc_tick(&v->ph2, &v->c2, inc2, w2, s->wv2, n2, dt2, r2);
         float y = o1 + s->mix * (o2 - o1), v1, v2, v3;
-        v3 = y - v->ic2;                         /* the filter */
-        v1 = a1 * v->ic1 + a2 * v3;
-        v2 = v->ic2 + a2 * v->ic1 + a3 * v3;
-        v->ic1 = 2.0f * v1 - v->ic1;
-        v->ic2 = 2.0f * v2 - v->ic2;
+        if (s->fmode) {                          /* the filter: low-pass v2, high-pass y - k v1 - v2 */
+            v3 = y - v->ic2;
+            v1 = a1 * v->ic1 + a2 * v3;
+            v2 = v->ic2 + a2 * v->ic1 + a3 * v3;
+            v->ic1 = 2.0f * v1 - v->ic1;
+            v->ic2 = 2.0f * v2 - v->ic2;
+            y = s->fmode == 1u ? v2 : y - 1.41421356f * v1 - v2;
+        }
         e0 += de;
-        o[i] += v2 * e0 * gain0;
+        o[i] += y * e0 * gain0;
     }
+    if (!s->fmode)
+        v->ic1 = v->ic2 = 0.0f;
     v->env = e1;
     if (v->stage == VS_IDLE)
         v->ic1 = v->ic2 = 0.0f;
@@ -365,7 +373,11 @@ static FM1_FPU void syn_settings(syn_set_t *s, uint32_t n)
     s->mix = 0.01f * (float)prm[P_MIX];
     s->ratio2 = sy_exp2(((float)prm[P_COARSE] - 24.0f) * (1.0f / 12.0f) + ((float)prm[P_FINE] - 50.0f) * (1.0f / 1200.0f));
     s->vib = sy_exp2(0.01f * (float)prm[P_VIB] * s->lfo * (1.0f / 12.0f));   /* +-1 semitone at 1 */
-    s->base_oct = 9.814f * 0.01f * (float)prm[P_CUT];
+    {   /* FILTER: below the middle a low-pass (log2 18000 / 20 = 9.814, down 6.5 octaves), above a high-pass (up 8) */
+        uint32_t f = prm[P_CUT];
+        s->fmode = f == 50u ? 0u : f < 50u ? 1u : 2u;
+        s->base_oct = f < 50u ? 9.814f - 6.5f * 0.02f * (float)(50u - f) : 8.0f * 0.02f * (float)(f - 50u);
+    }
     s->keyt = 0.01f * (float)prm[P_KEYT];
     s->fenv = 0.01f * (float)prm[P_FENV];
     s->flfo = 0.01f * (float)prm[P_FLFO];

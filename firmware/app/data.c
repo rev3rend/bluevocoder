@@ -4,7 +4,7 @@
  * under APP_ID; power-on loads it. The record: a version byte, then prm[] in id order (append only: an older, shorter
  * record leaves the newer parameters at their defaults). Every value is checked on load (another firmware's data, a
  * damaged copy, a future version's values). */
-#define DATA_VER 1u
+#define DATA_VER 2u               /* 2: FILTER (LP / off / HP) where version 1 had CUTOFF (a low-pass's cutoff) */
 
 typedef struct {
     uint8_t ver;
@@ -19,9 +19,19 @@ static void data_load(void)                      /* app_init: the defaults, then
     prm_defaults();
     memset(&r, 0, sizeof r);
     got = store_load(0, APP_ID, &r, sizeof r);
-    if (got >= 2 && r.ver == DATA_VER)
+    if (got >= 2 && (r.ver == DATA_VER || r.ver == 1u)) {
         for (i = 0; i < NPRM && 1 + (int32_t)i < got; i++)
             prm[i] = r.p[i];
+        if (r.ver == 1u && P_CUT + 1 < got && r.p[P_CUT] <= 100u) {   /* v1's cutoff: the low-pass nearest it */
+            uint32_t hz = cut_hz(r.p[P_CUT]), k, best = 49u, bd = 0xFFFFFFFFu;
+            for (k = 0; k < 50u; k++) {
+                uint32_t f = filt_hz(k), d = f > hz ? f - hz : hz - f;
+                if (d < bd)
+                    bd = d, best = k;
+            }
+            prm[P_CUT] = (uint8_t)(r.p[P_CUT] == 100u ? 50u : best);   /* (fully open: the filter off) */
+        }
+    }
     prm_check();
 }
 
