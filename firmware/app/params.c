@@ -16,10 +16,11 @@ enum {
     P_OUT,                                       /* the output routing */
     P_TEMPO,                                     /* the arp's internal tempo, BPM */
     P_OCT,                                       /* the keys' octave, 0..6 = -3..+3 */
+    P_LSYN, P_LVOC, P_LMOD,                      /* the mix: the dry synth, the vocoder, the dry voice (modulator) */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT };   /* how a value is shown */
-enum { PG_VOC, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_ARP, PG_REV, PG_GLO, NPAGES };
+enum { PG_VOC, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_ARP, PG_REV, PG_MIX, PG_GLO, NPAGES };
 
 typedef struct {
     const char *name;
@@ -53,15 +54,18 @@ static const prm_t PRM[NPRM] = {
     [P_OUT] = {"OUTPUT", 0, 2, 2, F_ENUM, OUT_N},
     [P_TEMPO] = {"TEMPO", 40, 240, 120, F_BPM, 0},
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
+    [P_LSYN] = {"SYNTH", 0, 100, 0, F_PCT, 0},   [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
+    [P_LMOD] = {"VOICE", 0, 100, 0, F_PCT, 0},
 };
 
 #define NONE 0xFFu
 static const char *const PAGE_NAME[NPAGES] = {"VOCODER", "OSC 1", "OSC 2", "FILTER", "ENV", "LFO", "ARP", "REVERB",
-                                              "GLOBAL"};
+                                              "MIX", "GLOBAL"};
 static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_RES, P_GAIN, P_NOISE, P_SPREAD},   {P_W1, P_S1, P_MIX, NONE},       {P_W2, P_S2, P_COARSE, P_FINE},
     {P_CUT, P_KEYT, P_FENV, P_FLFO},      {P_ATK, P_DEC, P_SUS, P_REL},    {P_LRATE, P_LSHAPE, P_VIB, P_VCA},
-    {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_OUT, NONE, NONE, NONE}};
+    {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
+    {P_OUT, NONE, NONE, NONE}};
 
 static volatile uint8_t prm[NPRM];
 

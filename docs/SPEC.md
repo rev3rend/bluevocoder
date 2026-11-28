@@ -221,10 +221,16 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | LFO | RATE | SHAPE | VIBRATO | VCA |
 | ARP | MODE | RATE | OCTAVES | GATE |
 | REVERB | MIX | SIZE | DAMP | — |
+| MIX | SYNTH (dry) | VOCODER | VOICE (dry modulator) | — |
 | GLOBAL | OUTPUT: INTERNAL / USB / BOTH | — | — | — |
 
-SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB), GLO (GLOBAL) jump to theirs, ARP held to
-ARP. REC: the freeze (as v0.2); SEQ: hold; ARP: the arp; OCT− / OCT+: the octave; EDIT: the counters; SAVE: store
+SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
+second press to GLOBAL, ARP held to ARP.
+
+**MIX** (added 2026-11-27): three levels, 0..100 %: the dry synth (the carrier), the vocoder, the dry voice (the
+modulator: the USB input's L + R / 2); defaults 0 %, 100 %, 0 %. Summed before the reverb (all three go through it),
+then the soft clip. The vocoder's ×2 make-up is inside its level; the dry synth and voice are at unity at 100 %.
+Stored with the settings (appended to the record: an older record leaves them at their defaults). REC: the freeze (as v0.2); SEQ: hold; ARP: the arp; OCT− / OCT+: the octave; EDIT: the counters; SAVE: store
 every setting (one record, loaded at power-on; SAVED / SAVE FAILED shown); HOME at power-on: USB MIDI only (as
 v0.1). The vocoder's page keeps the bands, the meters and the status; the others show their four values with bars.
 

@@ -623,8 +623,44 @@ static void output(void)
         host_render(buf, 4096);
         check("reverb: the tail ends in exact silence", peak(buf, 4096, 2) == 0 && rv.lp[0] == 0.0f && rv.tail == 0);
     }
+    /* the mix: the defaults (vocoder 100 %, the others 0); the dry synth alone; the dry voice alone; all reverberated */
+    check("MIX defaults: SYNTH 0 %, VOCODER 100 %, VOICE 0 %", PRM[P_LSYN].def == 0u && PRM[P_LVOC].def == 100u &&
+          PRM[P_LMOD].def == 0u);
+    prm_defaults();
+    prm[P_RVMIX] = 0;
+    sim.on = 0;
+    run(FS / 4u);
+    fm1_in.notes = 1u;                           /* a key, no voice: the vocoder silent */
+    run(FS / 4u);
+    host_render(buf, 4096);
+    check("a key, no voice, MIX at its defaults: silence", peak(buf, 4096, 2) == 0);
+    prm[P_LSYN] = 100;
+    host_render(buf, 4096);
+    host_render(buf, 4096);
+    check("SYNTH 100 %: the dry synth heard (a saw at ~-12 dB a voice)", peak(buf, 4096, 2) > 5000 && peak(buf, 4096, 2) < 14000);
+    check("  mono: left = right", buf[1000] == buf[1001]);
+    fm1_in.notes = 0;
+    prm[P_LSYN] = 0;
+    run(FS / 2u);
+    sim.on = 1;                                  /* a voice, no key */
+    run(FS / 2u);
+    host_render(buf, 4096);
+    check("a voice, no key, VOICE 0 %: silence", peak(buf, 4096, 2) == 0);
+    prm[P_LMOD] = 100;
+    host_render(buf, 4096);
+    host_render(buf, 4096);
+    check("VOICE 100 %: the dry voice heard (the input's L + R / 2)", peak(buf, 4096, 2) > 3000);
+    prm[P_LVOC] = 0;                             /* (the voice through the reverb, the vocoder off) */
+    prm[P_RVMIX] = 100;
+    prm[P_RVSIZE] = 80;
+    run(FS / 2u);
+    sim.on = 0;                                  /* the stream stops: its ring plays out and fades (~30 ms) */
+    run(3072);
+    host_render(buf, 4096);
+    check("the dry voice goes through the reverb: a tail after it stops", peak(buf, 4096, 2) > 20 && rx.fade == 0);
     sim.on = 0;
     prm_defaults();
+    run(4u * FS);
     fm1_in.notes = 1u;
     run(8192);
     app_audio_stop();
@@ -637,7 +673,7 @@ static void output(void)
 static void panel_pages(void)
 {
     static const char *const SHOT[NPAGES] = {"p0_vocoder", "p1_osc1", "p2_osc2", "p3_filter", "p4_env", "p5_lfo",
-                                             "p6_arp", "p7_reverb", "p8_global"};
+                                             "p6_arp", "p7_reverb", "p8_mix", "p9_global"};
     char name[64];
     uint32_t p, k;
     power_cycle();
@@ -667,7 +703,12 @@ static void panel_pages(void)
     tap(B_FX);
     check("FX: the REVERB page", ui.page == PG_REV);
     tap(B_GLO);
-    check("GLO: the GLOBAL page", ui.page == PG_GLO);
+    check("GLO: the MIX page", ui.page == PG_MIX);
+    tap(B_GLO);
+    check("GLO again: the GLOBAL page", ui.page == PG_GLO);
+    tap(B_GLO);
+    check("GLO a third time: MIX again", ui.page == PG_MIX);
+    tap(B_GLO);
     memset(host_fb, 0, sizeof host_fb);
     app_redraw = 1;
     host_frame();

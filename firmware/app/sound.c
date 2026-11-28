@@ -1,9 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-only
  * Copyright (C) 2026 R. Luke DuBois */
 /* The audio ISR's part (docs/SPEC.md "v0.3"): MIDI in to the synth, the synth (synth.c) as the carrier, the USB
- * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread), the reverb (fx.c),
- * a fixed make-up gain and a soft clip, then the output as GLOBAL's OUTPUT routes it: INTERNAL (the speaker and the
- * headphones, at the MASTER level), USB (back to the host, at unity), or BOTH. */
+ * input (usbin.c, L + R summed) as the modulator, the vocoder (vocoder.c, stereo by its spread); the MIX page's
+ * levels: the vocoder (x MAKEUP), the dry synth and the dry voice (the modulator), summed; the reverb (fx.c) on that
+ * sum; a soft clip; then the output as GLOBAL's OUTPUT routes it: INTERNAL (the speaker and the headphones, at the
+ * MASTER level), USB (back to the host, at unity), or BOTH. */
 #define IABS(x) ((x) < 0 ? -(x) : (x))
 #define MAKEUP 2.0f              /* the vocoder's output x this, then the soft clip (gen's output: ~0.1 .. 0.4) */
 enum { PK_MOD, PK_CAR, PK_OUT, NPK };
@@ -66,9 +67,17 @@ static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
     }
     snd.car_pk = cpk >= 1.0f ? 32767 : (int32_t)(cpk * 32767.0f);
     vc_process(snd.car, mod, ol, or_, n);
+    {   /* the mix: the vocoder (its make-up in its level), the dry synth and the dry voice at unity at 100 % */
+        float gv = 0.01f * MAKEUP * (float)prm[P_LVOC], gs = 0.01f * (float)prm[P_LSYN], gm = 0.01f * (float)prm[P_LMOD];
+        for (i = 0; i < n; i++) {
+            float d = gs * snd.car[i] + gm * mod[i];
+            ol[i] = gv * ol[i] + d;
+            or_[i] = gv * or_[i] + d;
+        }
+    }
     fx_block(ol, or_, n);
     for (i = 0; i < n; i++) {
-        float yl = ol[i] * MAKEUP, yr = or_[i] * MAKEUP;
+        float yl = ol[i], yr = or_[i];
         knee += (yl > 0.5f || yl < -0.5f) + (yr > 0.5f || yr < -0.5f);
         snd.echo[2u * i] = (int32_t)(snd_soft(yl) * 32767.0f);
         snd.echo[2u * i + 1u] = (int32_t)(snd_soft(yr) * 32767.0f);

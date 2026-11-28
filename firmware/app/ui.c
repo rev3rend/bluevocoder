@@ -5,7 +5,7 @@
  *   VOCODER  the stream from the host, the voice's meter, the 16 bands' envelopes (held while frozen), RES / GAIN /
  *            NOISE / SPREAD
  *   the rest the four knobs' parameters (params.c PAGE_KNOB): name, value, a bar
- * SELECT turns the pages, HOME back to VOCODER; ENV, LFO, FX (REVERB), GLO (GLOBAL) jump to theirs, ARP held to ARP
+ * SELECT turns the pages, HOME back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX then GLOBAL, ARP held to ARP
  * (and with ARP held, PRESETS sets the tempo). ARP tap: the arp on / off; SEQ: hold; REC: the freeze; OCT- / OCT+;
  * EDIT: the counters; SAVE: every setting stored (data.c); HOME held in the first seconds after power-on: USB MIDI
  * only. MASTER: the internal output's level.
@@ -205,7 +205,8 @@ static void draw_top(uint32_t a)
 static const char *const HINT[NPAGES] = {
     "KNOBS 1-4 \xB7 REC FREEZE \xB7 SEQ HOLD", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
     "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER", "SELECT: PAGES \xB7 HOME: VOCODER",
-    "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", "SELECT: PAGES \xB7 HOME: VOCODER", "SAVE: STORE EVERY SETTING"};
+    "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", "SELECT: PAGES \xB7 HOME: VOCODER", "GLO AGAIN: GLOBAL",
+    "SAVE: STORE EVERY SETTING"};
 
 static uint32_t sig_foot(uint32_t a)
 {
@@ -548,8 +549,8 @@ static void ui_buttons(void)
         set_page(PG_LFO);
     if (pressed & panel_mask(B_FX))
         set_page(PG_REV);
-    if (pressed & panel_mask(B_GLO))
-        set_page(PG_GLO);
+    if (pressed & panel_mask(B_GLO))             /* MIX first, GLOBAL on a second press */
+        set_page(ui.page == PG_MIX ? PG_GLO : PG_MIX);
     if (pressed & panel_mask(B_OCTDN) && prm[P_OCT] > 0u) {
         prm[P_OCT]--;
         snum(cat(b, "OCTAVE "), (int32_t)prm[P_OCT] - 3);
