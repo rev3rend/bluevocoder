@@ -412,6 +412,11 @@ static const uint8_t STR1[] = {42, 3, 'H', 0, 0xFC, 0, 'g', 0, 'e', 0, 'l', 0, '
 #ifdef FELUCCA_LOADER
 static const uint8_t STR2[] = {30, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0, ' ', 0, 'U', 0, 'p', 0,
                                'd', 0, 'a', 0, 't', 0, 'e', 0};
+#elif FELUCCA_UAC_OUT
+/* Blue Vocoder: the product name macOS gives the audio and MIDI devices. It must keep "FM-1" (or "Felucca"): the
+ * installers (web/fm1ota.js, tools/fm1_install.py) only probe MIDI ports whose name matches it (the update path) */
+static const uint8_t STR2[] = {36, 3, 'B', 0, 'l', 0, 'u', 0, 'e', 0, ' ', 0, 'V', 0, 'o', 0, 'c', 0, 'o', 0, 'd', 0, 'e', 0,
+                               'r', 0, ' ', 0, 'F', 0, 'M', 0, '-', 0, '1', 0};
 #else
 static const uint8_t STR2[] = {16, 3, 'F', 0, 'e', 0, 'l', 0, 'u', 0, 'c', 0, 'c', 0, 'a', 0};
 #endif

@@ -425,10 +425,31 @@ int main(void)
              !memcmp(dd, V10_MIDI_DEV, dl) && cl == sizeof V10_MIDI_CFG && !memcmp(cd, V10_MIDI_CFG, cl);
         check("audio off (HOME at power-on): the plain MIDI device, 1.0's bytes", ok);
         ok = get_desc(0x0301, &dd, &dl) && get_desc(0x0302, &dd, &dl);
-        check("audio off: the strings as before (\"Felucca\": the installers find it)", ok && dd[2] == 'F');
+        check("audio off: the same product name (the installers find it)", ok && dd == STR2);
         usb_uac_on = 1;
         ok = get_desc(0x0200, &cd, &cl) && cl == n && !memcmp(cd, c, n);
         check("audio on again: the audio device's descriptors", ok);
+    }
+    /* ---- the product name: "Blue Vocoder FM-1", a string descriptor as a host reads it; and it still matches the
+     * installers' port filter (web/fm1ota.js, tools/fm1_install.py: fm-1|felucca|ota|composite|sinco|usb-midi) ---- */
+    {
+        static const char WANT[] = "Blue Vocoder FM-1";
+        const uint8_t *sd;
+        uint16_t sl;
+        char got[64];
+        uint32_t k, m = 0;
+        int ok = get_desc(0x0302, &sd, &sl) && sl == sd[0] && sd[1] == 3u && sl == 2u + 2u * (sizeof WANT - 1u);
+        for (k = 2; ok && k + 1u < sl && m + 1u < sizeof got; k += 2) {
+            ok = sd[k + 1] == 0;
+            got[m++] = (char)sd[k];
+        }
+        got[m] = 0;
+        snprintf(name, sizeof name, "product name \"%s\" (UTF-16LE, bLength %u)", got, ok ? sd[0] : 0u);
+        check(name, ok && !strcmp(got, WANT));
+        for (k = 0; got[k]; k++)
+            if (got[k] >= 'A' && got[k] <= 'Z')
+                got[k] = (char)(got[k] - 'A' + 'a');
+        check("  the installers' port filter matches it (\"fm-1\")", strstr(got, "fm-1") != NULL);
     }
 #endif
     /* ---- macOS: the IOUSBHostDevice personalities (macOS 27.2 kext Info.plists; -1 = "*") ---- */

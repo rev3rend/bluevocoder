@@ -14,7 +14,9 @@ assumes a design) comes after v0.1 has run on hardware.
 
 ## USB
 
-One device, the kit's USB name ("Felucca", so the installers find it), VID 1209 PID 0001, bcdDevice 3.58:
+One device named **"Blue Vocoder FM-1"** (the USB product string: what macOS calls the audio and MIDI devices; it
+keeps "FM-1" because the installers only probe MIDI ports whose name matches `fm-1|felucca|...`), VID 1209 PID 0001,
+bcdDevice 3.58:
 
 | Interface | What | Endpoint |
 | --- | --- | --- |
@@ -107,8 +109,10 @@ Nothing in v0.1.
 
 ## Milestones
 
-- **v0.1 (this):** USB audio in and out, echoed. Next step: the first install (see below), then measure the round
-  trip with the Max patch, listen for dropouts over a long run, and write the results here.
+- **v0.1 (this):** USB audio in and out, echoed. **Installed and working (2026-11-27):** macOS lists the device's
+  audio input and output; no dropouts; the CLOCK reads a few hundred ppm negative (the FM-1's clock faster than
+  the Mac's, as expected). The Max patch measures a round trip of 800..1200 samples with a 32-sample I/O vector
+  (~700..1100 samples, 16..25 ms, beyond the Mac's own two vectors). Then: renamed "Blue Vocoder FM-1".
 - **Then:** the vocoder: the author's DSP algorithm, the carrier polysynth, controls, presets: specified with the
   author against what v0.1 measured.
 
