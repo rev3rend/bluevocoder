@@ -46,10 +46,12 @@ static struct {
     uint32_t frac;               /* the position between them, Q16 */
     int32_t integ;
     volatile int32_t step;       /* input frames per output frame, Q16 */
+    volatile int32_t center;     /* the step the loop steers around: 1:1 for 44.1 kHz, ~1.088 for a 48 kHz microphone
+                                  * (main loop: mic_frame) */
     volatile uint32_t underruns, fill_now, fill_min, fill_max, fill_avg_q4, elapsed;   /* elapsed: frames played */
     volatile uint8_t reset_req;  /* main loop -> ISR: the counters to zero (EDIT) */
     volatile uint8_t prod_mark;  /* consumer -> producer: in_frames from now (a new stream) */
-} rx = {.step = STEP_ONE};
+} rx = {.step = STEP_ONE, .center = STEP_ONE};
 
 /* ------------------------------------------------------------ producer --- */
 /* one packet of interleaved 16-bit L R frames (little-endian, as USB carries them); a packet that does not fit is
@@ -137,7 +139,7 @@ static __attribute__((noinline)) void rx_steer(uint32_t fill)   /* a half's star
         rx.integ = -(STEP_MAX << KI_SHIFT);
     s = KP * err + (rx.integ >> KI_SHIFT);
     s = s > STEP_MAX ? STEP_MAX : s < -STEP_MAX ? -STEP_MAX : s;
-    rx.step = STEP_ONE + s;
+    rx.step = rx.center + s;
     rx.fill_min = fill < rx.fill_min ? fill : rx.fill_min;
     rx.fill_max = fill > rx.fill_max ? fill : rx.fill_max;
 }
@@ -218,10 +220,11 @@ static struct {
     int32_t c, s;                /* the sine by rotation (cos, sin), Q15 */
 } sim = {1, 1, 0, 0, 0, 0, 0, 32767, 0};
 
+static int mic_sim_quiet(void);                  /* (below: USB MIC with no microphone plugged in) */
 static void sim_block(uint32_t n)                /* start of app_audio: the packets due in these n frames */
 {
     int16_t pkt[2u * RX_MAXP];
-    if (!sim.on)
+    if (!sim.on || mic_sim_quiet())
         return;
     sim.t_acc += n * 1000u;
     while (sim.t_acc >= (uint32_t)FS) {
@@ -258,13 +261,59 @@ __attribute__((used, visibility("default"))) void web_sim(uint32_t on) { sim.on 
 #endif
 #endif
 
+/* ------------------------------------------------------- the microphone (GLOBAL > USB: MIC) --- */
+/* The port as the host of a USB microphone (usb.c / usb_host.c on the unit): its packets come into the same ring
+ * as the computer's, mono on both sides. ui.c mic_frame (main loop) passes the setting on, follows the microphone's
+ * rate (the resampler's center: 48 kHz is 48000 / 44100 of 1:1) and puts usb_host.c's news in the footer. */
+#if !FELUCCA_UAC_HOST
+/* the host platform's stand-in for usb_host.c's view: a microphone is there (mic_sim.present) or not; it streams
+ * the simulated signal (sim, below) at mic_sim.rate */
+enum { UH_MSG_NONE, UH_MSG_ON, UH_MSG_OFF, UH_MSG_MIC, UH_MSG_LOST, UH_MSG_NOLINE, UH_MSG_NOANSWER, UH_MSG_LOW,
+       UH_MSG_HUB, UH_MSG_NOAUDIO, UH_MSG_FORMAT, UH_MSG_EMPTY };
+enum { UH_ST_OFF, UH_ST_LOOKING, UH_ST_FAILED, UH_ST_STREAM };
+static struct {
+    uint8_t want, on, present, msg, why;   /* why: a stand-in failure (UH_ST_FAILED while set) */
+    uint32_t rate;
+    char name[24];
+} mic_sim = {.present = 1, .rate = 44100, .name = "SENNHEISER XS LAV USB-C"};
+static void usbh_want(uint32_t on)
+{
+    on = on != 0;
+    if (on != mic_sim.want)
+        mic_sim.msg = on ? (mic_sim.present ? UH_MSG_MIC : UH_MSG_ON) : UH_MSG_OFF;
+    mic_sim.want = (uint8_t)on;
+    mic_sim.on = (uint8_t)on;
+}
+static uint32_t usbh_state(void)
+{
+    return !mic_sim.on ? UH_ST_OFF : mic_sim.why ? UH_ST_FAILED : mic_sim.present ? UH_ST_STREAM : UH_ST_LOOKING;
+}
+static uint32_t usbh_why(void) { return mic_sim.why; }
+static uint32_t usbh_msg_take(void)
+{
+    uint32_t m = mic_sim.msg;
+    mic_sim.msg = UH_MSG_NONE;
+    return m;
+}
+static int mic_sim_quiet(void) { return mic_sim.on && (!mic_sim.present || mic_sim.why); }
+#define MIC_RATE() mic_sim.rate
+#define MIC_NAME() mic_sim.name
+#else
+#define MIC_RATE() uh.rate
+#define MIC_NAME() uh.name
+#endif
+
+static int mic_on(void) { return usbh_state() != UH_ST_OFF; }   /* the port is the microphone's (or looking for one) */
+
 static uint32_t rx_state(void)
 {
-    if (rx_midi_only)
+    if (rx_midi_only && !mic_on())
         return ST_OFF;
 #if FM1_HOST
-    if (sim.on)
+    if (sim.on && !mic_on())
         return rx.streaming ? ST_SIM : ST_IDLE;
+    if (mic_on() && usbh_state() != UH_ST_STREAM)
+        return ST_IDLE;                          /* (the simulated signal stands for the microphone's) */
 #endif
     return rx.streaming ? ST_STREAM : ST_IDLE;
 }

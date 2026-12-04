@@ -32,6 +32,7 @@ static void data_load(void)                      /* app_init: the defaults, then
             prm[P_CUT] = (uint8_t)(r.p[P_CUT] == 100u ? 50u : best);   /* (fully open: the filter off) */
         }
     }
+    prm[P_USBM] = 0;                             /* USB: COMPUTER at every boot, whatever was stored (params.c) */
     prm_check();
 }
 

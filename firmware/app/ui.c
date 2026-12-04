@@ -107,6 +107,28 @@ static void msg(const char *s, int warn)
 
 static int msg_on(void) { return ui.msg[0] && (int32_t)(ui.msg_until - fm1_ms) > 0; }
 
+static void mic_frame(void)                      /* main loop, each frame */
+{
+    static const char *const MSG[] = {
+        [UH_MSG_ON] = "USB MIC: PLUG IN A MIC",    [UH_MSG_OFF] = "USB: COMPUTER",
+        [UH_MSG_LOST] = "MIC GONE",                [UH_MSG_NOLINE] = "NO MIC: POWERED ADAPTER?",
+        [UH_MSG_NOANSWER] = "MIC NOT ANSWERING",   [UH_MSG_LOW] = "LOW-SPEED USB: NOT SUPPORTED",
+        [UH_MSG_HUB] = "A HUB ON A HUB: NOT SUPPORTED", [UH_MSG_NOAUDIO] = "NOT A USB MIC",
+        [UH_MSG_FORMAT] = "MIC FORMAT NOT SUPPORTED", [UH_MSG_EMPTY] = "NO MIC ON THE ADAPTER"};
+    uint32_t m, rate;
+    usbh_want(prm[P_USBM]);
+    rate = usbh_state() == UH_ST_STREAM ? MIC_RATE() : FS;
+    rx.center = (int32_t)(rate * (uint32_t)STEP_ONE / (uint32_t)FS);   /* (48000 x 65536 fits in 32 bits) */
+    m = usbh_msg_take();
+    if (m == UH_MSG_MIC) {
+        char b[40];
+        cat(cat(b, "MIC: "), MIC_NAME()[0] ? MIC_NAME() : "CONNECTED");
+        msg(b, 0);
+    } else if (m && m < sizeof MSG / sizeof MSG[0] && MSG[m]) {
+        msg(MSG[m], m >= UH_MSG_NOLINE);
+    }
+}
+
 /* a parameter's value as shown (its unit: params.c) */
 static void prm_text(char *b, uint32_t id)
 {
@@ -176,6 +198,17 @@ static uint16_t state_colour(uint32_t st)
 
 static const char *state_text(uint32_t st)
 {
+    if (mic_on()) {                              /* USB: MIC (usbin.c) */
+        uint32_t h = usbh_state();
+        if (h == UH_ST_FAILED) {                 /* why, as long as it lasts (the footer's message goes) */
+            uint32_t w = usbh_why();
+            return w == UH_MSG_NOANSWER ? "NOT ANSWERING" : w == UH_MSG_LOW ? "LOW SPEED" : w == UH_MSG_HUB ?
+                   "HUB ON A HUB" : w == UH_MSG_NOAUDIO ? "NOT A MIC" : w == UH_MSG_FORMAT ? "WRONG FORMAT" :
+                   "NOT USABLE";
+        }
+        return h == UH_ST_LOOKING ? "PLUG IN A MIC" : st != ST_STREAM &&
+               st != ST_SIM ? "STARTING" : MIC_RATE() == 48000u ? "48K" : MIC_RATE() == 44100u ? "44.1K" : "OTHER RATE";
+    }
     return st == ST_STREAM ? "44.1K" : st == ST_SIM ? "SIMULATED" : st == ST_IDLE ? "IDLE" : "OFF: USB MIDI ONLY";
 }
 
@@ -315,7 +348,8 @@ static void draw_load(uint32_t a)                /* CPU (the audio ISR), VOC (th
 static uint32_t sig_host(uint32_t a)
 {
     (void)a;
-    return sig_mix(sig_mix(2166136261u, rx_state()), drops());
+    return sig_mix(sig_mix(sig_mix(2166136261u, rx_state()), drops()),
+                   usbh_why() << 24 | usbh_state() << 20 | MIC_RATE());
 }
 
 static void draw_host(uint32_t a)
@@ -326,9 +360,9 @@ static void draw_host(uint32_t a)
     p = cat(b, state_text(st));
     if (drops())
         cnum(cat(p, " \xB7 DROPS "), drops());
-    lv_overlap("HOST", &AF_S, b, &AF_S);
+    lv_overlap(mic_on() ? "MIC" : "HOST", &AF_S, b, &AF_S);
     cv_begin(240, 19, T_BG);
-    cv_text(8, CAP_IN(S, 19), &AF_S, "HOST", T_MID);
+    cv_text(8, CAP_IN(S, 19), &AF_S, mic_on() ? "MIC" : "HOST", T_MID);
     cv_text_r(232, CAP_IN(S, 19), &AF_S, b, drops() ? T_REC : state_colour(st), T_BG);
     cv_blit(0, 28);
 }
@@ -662,6 +696,7 @@ static void ui_frame(void)
     ui_master();
     ui_knobs();
     ui_buttons();
+    mic_frame();                                 /* (after the knobs: USB's news follows the knob's own message) */
     ui_meters();
     ui_leds();
     if (app_redraw) {

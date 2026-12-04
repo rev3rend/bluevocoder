@@ -1,11 +1,11 @@
 # Blue Vocoder
 
-A vocoder for the M-VAVE FM-1: your voice streams in from a computer over USB audio, and the FM-1's own two-oscillator
-synthesizer sings it, through R. Luke DuBois's 16-band vocoder, with a freeze, stereo spread, an arpeggiator, MIDI
-sync and screen-reader support.
+A vocoder for the M-VAVE FM-1: your voice streams in from a computer over USB audio, or from a USB microphone plugged
+straight into the FM-1, and the FM-1's own two-oscillator synthesizer sings it, through R. Luke DuBois's 16-band
+vocoder, with a freeze, stereo spread, an arpeggiator, MIDI sync and screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.0
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.0)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.1
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.1)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://claude.ai/artifact/Evphbj66eK57joRE7cz4N7): press
@@ -14,7 +14,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.0.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.1.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does
@@ -22,6 +22,9 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.0.fwsc` (needs `
 - **USB audio both ways:** the FM-1 shows up as a class-compliant audio device, "Blue Vocoder FM-1", 16-bit stereo
   at 44.1 kHz. Channel 1 (left) is the voice (the modulator); what the FM-1 plays goes to its speaker and headphones
   and back to the computer, as you route it.
+- **Or a USB microphone, no computer (new in 1.1):** GLOBAL > **USB: MIC** turns the FM-1's USB-C port into the host
+  of a class-compliant USB microphone (USB Audio 1, 16-bit, mono or stereo, 44.1 or 48 kHz), plugged in directly or
+  through one hub. See [A USB microphone](#a-usb-microphone).
 - **The vocoder:** 16 bands from 104.5 Hz to 4.6 kHz, from the author's Max gen~ patch: RESONANCE, GAIN, NOISE (noise
   that follows the carrier) and SPREAD (odd bands left, even right, level-compensated); FREEZE (REC) holds the vowel
   you are singing while you go on playing. The port matches the gen~ export to about −80 dB.
@@ -48,7 +51,7 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.0.fwsc` (needs `
 | Control | |
 | --- | --- |
 | Keys, OCT− / OCT+ | the synth (6 voices), three octaves either way |
-| SELECT | the pages: VOCODER, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL, MIDI |
+| SELECT | the pages: VOCODER, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (INPUT, OUTPUT, USB), MIDI |
 | KNOB 1–4 | the page's four controls (on VOCODER: RES, GAIN, NOISE, SPREAD) |
 | HOME | back to VOCODER (held in the first 3 s after power-on: USB MIDI only, a way to the update path) |
 | ENV, FX, LFO, GLO | jump to ENV, REVERB, LFO / LFO 2, MIX / GLOBAL / MIDI |
@@ -57,6 +60,20 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.0.fwsc` (needs `
 | PLAY | the transport (MIDI Start, clock, Stop) |
 | EDIT, SAVE | the dropout counters to zero; store every setting |
 | MASTER | the speaker and headphone level |
+
+## A USB microphone
+
+1. On the GLOBAL page (GLO twice), turn **KNOB 3, USB,** to **MIC**. The footer says `USB MIC: PLUG IN A MIC`.
+2. Plug the microphone in through a **powered USB-C OTG adapter**: the FM-1 does not power its USB port, so the
+   adapter needs a 5 V charger (or power bank) on its power input. An adapter with a hub inside is fine.
+3. The footer shows the microphone's name (`MIC: SENNHEISER XS LAV USB-C`), VOCODER's MIC row `44.1K`; play.
+
+- While on MIC there is no computer on the port (no USB audio, USB MIDI, screen reader or updates), and the speaker
+  plays whatever OUTPUT says. USB back to COMPUTER gives the port to a computer again, without a restart.
+- **Not kept:** every power-on starts on COMPUTER, so the installer always finds the FM-1.
+- Tried: the Sennheiser XS Lav USB-C through a powered OTG adapter with a hub inside. Not supported: a hub behind a
+  hub, low-speed devices, 24-bit-only microphones; the footer and the MIC row say which. `NO MIC: POWERED ADAPTER?`:
+  nothing on the port at all, usually no power.
 
 On the computer: send the voice to the FM-1's **channel 1** (left). The status row shows the load (CPU, and VOC for
 the vocoder's own share); the HOST row on VOCODER counts dropouts, if any.
@@ -67,7 +84,9 @@ repository (its output is kept as test data). Built on the **FM-1 Firmware Kit**
 [M-Vave-OP1](https://github.com/janschulten/m-vave-op1) runs it, with the arpeggiator, reverb and screen-reader link
 of the author's [Solinaesque](https://github.com/rev3rend/solinaesque) and
 [Percolator](https://github.com/rev3rend/percolator). The USB audio output of the host (the FM-1 as a speaker) is new
-in this firmware.
+in this firmware, and so is the USB microphone host, whose connection code comes from
+[ChoralRoot](https://github.com/Quixotic7/ChoralRootFM1)'s USB MIDI host (itself
+[Melodee](https://github.com/keremimo/melodee)'s).
 
 ```
 firmware/

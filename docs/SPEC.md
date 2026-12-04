@@ -222,7 +222,7 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | ARP | MODE | RATE | OCTAVES | GATE |
 | REVERB | MIX | SIZE | DAMP | — |
 | MIX | SYNTH (dry) | VOCODER | VOICE (dry modulator) | — |
-| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | — | — |
+| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | USB: COMPUTER / MIC | — |
 
 SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
 second press to GLOBAL, ARP held to ARP.
@@ -310,6 +310,45 @@ then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 
 Everything above, released: `rev3rend/bluevocoder` v1.0 (`bluevocoder-1.0.fwsc`), the web installer on GitHub Pages,
 the emulator at https://claude.ai/artifact/Evphbj66eK57joRE7cz4N7.
+
+## v1.1 (2026-12-03)
+
+1.0 and the USB microphone (below): `rev3rend/bluevocoder` v1.1 (`bluevocoder-1.1.fwsc`).
+
+## USB microphone (added 2026-12-03, for 1.1)
+
+GLOBAL KNOB 3, **USB**: COMPUTER (the FM-1 as a USB device, as before) or **MIC**: the USB-C port as the *host* of a
+class compliant USB microphone, so the vocoder hears a voice with no computer. Asked for by the author: "sometimes I
+want to hook the device up to a laptop ... other times I want to attach a USB microphone to the FM-1 and use it
+without any computer".
+
+- **Not kept**: SAVE stores it, power-on loads COMPUTER (data.c), so every boot is a USB device and the update path
+  (installer, `fm1_install.py`) always finds the FM-1. A port wedged in MIC mode is undone by switching off and on.
+- **Power**: the FM-1 does not power its port (ChoralRoot's finding). The microphone needs a powered USB-C OTG
+  adapter (a 5 V input that feeds the data port). With nothing on the line for 3 s: `NO MIC: POWERED ADAPTER?`.
+- **What works**: UAC1, full speed, 16-bit PCM, mono or stereo, 44.1 kHz (asked for with SET_CUR when the
+  microphone offers it) or 48 kHz (the resampler steers around 48000 / 44100). Mono goes to both channels, so the
+  modulator (channel 1), PROGRAM and INPUT EXTERNAL all hear it. Plugged straight in or through **one hub**: many
+  powered OTG adapters are a hub inside (the author's is: the first install said `A HUB: PLUG THE MIC IN DIRECTLY`,
+  so 1.1 takes the first microphone on a hub's ports, and reads the ports twice a second while there is none, so the
+  microphone can be replugged at the adapter). Not: a hub behind a hub, low-speed devices, 24-bit-only microphones
+  (each said in the footer). The author's microphone: Sennheiser XS Lav USB-C
+  (1377:10fe: mono, 16-bit, 8 .. 48 kHz, EP 0x81 isochronous asynchronous, 96 bytes, 30 mA).
+- **While on MIC**: no computer on the port (no USB audio, USB MIDI, screen reader or updates); OUTPUT USB plays on
+  the speaker (no computer to hear it). VOCODER's HOST row reads MIC: `PLUG IN A MIC`, `STARTING`, `44.1K` / `48K`,
+  or why a device is not used, for as long as it is there (`NOT ANSWERING`, `NOT A MIC`, `WRONG FORMAT`,
+  `HUB ON A HUB`, `LOW SPEED`); the footer: `MIC: <ITS NAME>`, `MIC GONE`, `MIC NOT ANSWERING`, `NOT A USB MIC`,
+  `MIC FORMAT NOT SUPPORTED`, `NO MIC ON THE ADAPTER`, `A HUB ON A HUB: NOT SUPPORTED`,
+  `LOW-SPEED USB: NOT SUPPORTED`. COMPUTER again: the
+  port leaves the bus for a second, then the device attaches (a computer on the cable finds it).
+- **How** (`firmware/src/usb_host.c`, `FELUCCA_UAC_HOST`): the control side (enumeration, the port's host setup and
+  its undoing, the hub) is ChoralRoot's USB MIDI host (from Melodee), cut down to one hub; new: the audio descriptor walk, SET_CUR /
+  GET_CUR, the product string, the isochronous IN on host EP4, one packet a frame to the app's receive ring
+  (`uac_out_packet`) from TIMER5 at 2 kHz and nested in the render. Enumeration blocks the main loop (the screen) for
+  up to ~2 s; the sound goes on. Host EP4's isochronous IN follows the MUSB host's register definitions: it had never
+  run on an FM-1 before this. **On the unit (2026-12-03)**: the XS Lav through the author's powered OTG adapter (a hub
+  inside) found, named, streaming at 44.1 kHz, vocoding, with no computer. Tests: `tests/usb_host_test.c` (the SIE modelled, the XS Lav's real descriptor, six
+  mutations each caught), `app_test.c` "USB: MIC".
 
 ## Before the first install
 

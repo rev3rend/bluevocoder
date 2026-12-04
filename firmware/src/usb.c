@@ -43,11 +43,17 @@
 #ifndef FELUCCA_UAC_OUT
 #define FELUCCA_UAC_OUT 0
 #endif
+#ifndef FELUCCA_UAC_HOST
+#define FELUCCA_UAC_HOST 0       /* Blue Vocoder: the port as the host of a USB microphone (usb_host.c), on request */
+#endif
 #ifndef FELUCCA_DISK
 #define FELUCCA_DISK 0           /* M-Vave-OP1: MENU > USB DISK, the FM-1 as a read-only USB drive (msc.c, vdisk.c) */
 #endif
 #if FELUCCA_UAC_OUT && (!FELUCCA_UAC || FELUCCA_UAC_48K || FELUCCA_CDC || FELUCCA_DISK || !FELUCCA_UAC_AS_FIRST)
 #error "FELUCCA_UAC_OUT needs FELUCCA_UAC at 44.1 kHz only (FELUCCA_UAC_48K 0), the AS-first order, no CDC, no disk"
+#endif
+#if FELUCCA_UAC_HOST && !FELUCCA_UAC_OUT
+#error "FELUCCA_UAC_HOST needs FELUCCA_UAC_OUT (the app's receive ring, uac_out_packet)"
 #endif
 #if !FELUCCA_UAC
 #undef FELUCCA_UAC_48K
@@ -1436,12 +1442,23 @@ static void uaco_service(void)
 }
 #endif
 
+static uint32_t usb_retry_t;                            /* usb_retry's last attempt (usb_host.c: the port's return) */
+#if FELUCCA_UAC_HOST
+#include "usb_host.c"
+#endif
+
 #if FELUCCA_UAC
 /* TIMER5 nested in the audio ISR (main.c), at the USB poll's 2 kHz: the isochronous endpoints only, so a long render
  * does not make a packet wait (Felucca served its audio input from here too). Safe: every SIE access is a TIMER5
  * one, and TIMER5 never preempts itself (the usb_poll it interrupts is never one: ALNK0 cannot preempt TIMER5) */
 static void usb_audio_nested(void)
 {
+#if FELUCCA_UAC_HOST
+    if (uh.on) {
+        uh_poll();
+        return;
+    }
+#endif
     if (!usb.up || !usb.config || !USB_UAC_ON)
         return;
     uac_service();
@@ -1496,6 +1513,12 @@ static __attribute__((noinline)) void msc_service(void)   /* (noinline: the MIDI
 static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
 {
     uint32_t iu, it, ir;
+#if FELUCCA_UAC_HOST
+    if (uh.on) {                                        /* the port is the microphone's host: the device sleeps */
+        uh_poll();
+        return;
+    }
+#endif
     if (!usb.up)
         return;
     if (fm1_usb_sof_take()) {                           /* SOF pending: NOT a reliable "host is there" */
@@ -1628,10 +1651,14 @@ static void usb_start(void)                             /* boot, or main-loop re
  * later still enumerates. */
 static void usb_retry(uint32_t now_ms)
 {
-    static uint32_t t;
-    if (usb.up || usb.detached || now_ms - t < 1000u)
+#if FELUCCA_UAC_HOST
+    uh_task(now_ms);                                    /* (main loop: the host's switch and its enumeration) */
+    if (uh.on)
         return;
-    t = now_ms;
+#endif
+    if (usb.up || usb.detached || now_ms - usb_retry_t < 1000u)
+        return;
+    usb_retry_t = now_ms;
     usb.retries++;
     usb_start();
 }

@@ -139,7 +139,8 @@ static void snd_block(int32_t *out, uint32_t n)
             snd.echo[i] = 0;
     for (i = 0; i < NPK; i++)
         pk[i] = snd.pk_acc[i];
-    if (prm[P_OUT] == OUT_USB)                   /* the routing: the speaker gets nothing (MASTER to 0) */
+    if (prm[P_OUT] == OUT_USB && !mic_on())      /* the routing: the speaker gets nothing (MASTER to 0); with USB on
+                                                  * MIC there is no computer to hear it, so the speaker plays */
         master = 0;
     for (i = 0; i < n; i++) {
         int32_t m = snd.in[2u * i], c = snd.car_pk;   /* (the modulator: channel 1) */

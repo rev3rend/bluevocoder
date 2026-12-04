@@ -20,6 +20,8 @@ enum {
     P_INPUT,                                     /* the carrier: INTERNAL (the synth) / EXTERNAL (USB channel 2) */
     P_LSYNC,                                     /* the LFO: FREE (RATE in Hz) or a tempo division */
     P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT,       /* MIDI: the channel (0 OMNI), the clock's source, clock out, MIDI out */
+    P_USBM,                                      /* the USB port: COMPUTER (the device) / MIC (the host of a USB microphone;
+                                                  * never kept: data.c loads COMPUTER, so every boot can be updated) */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH };   /* how a value is shown */
@@ -38,6 +40,7 @@ static const char *const ARPM_N[5] = {"UP", "DOWN", "UP-DOWN", "RANDOM", "PLAYED
 static const char *const ARPR_N[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/32"};
 static const char *const OUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 static const char *const IN_N[2] = {"INTERNAL", "EXTERNAL"};
+static const char *const USBM_N[2] = {"COMPUTER", "MIC"};
 /* LFO SYNC: FREE, then a cycle of so many quarter notes (LSYNC_Q4 x 1/12: exact in twelfths) */
 static const char *const LSYNC_N[13] = {"FREE", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/4.",
                                         "1/8.", "1/4T", "1/8T", "1/16T"};
@@ -74,11 +77,13 @@ static const prm_t PRM[NPRM] = {
     [P_CLKSRC] = {"CLOCK", 0, 2, 2, F_ENUM, CLKSRC_N},
     [P_CLKOUT] = {"CLOCK OUT", 0, 1, 1, F_ENUM, ONOFF_N},
     [P_MIDIOUT] = {"MIDI OUT", 0, 1, 1, F_ENUM, ONOFF_N},
+    [P_USBM] = {"USB", 0, 1, 0, F_ENUM, USBM_N},
 };
 
 /* MIDI CC for each parameter (0: none), in and out: 0..127 onto the parameter's range (prm_from_cc / prm_to_cc).
  * Solinaesque's numbers where the meaning is the same (resonance 71, cutoff 74, the ADSR 73 75 70 72, LFO rate 76,
- * vibrato 77, the arp 102..105, tempo 106, reverb 91). The switches: CC_FREEZE, CC_ARP, CC_HOLD (>= 64 on) */
+ * vibrato 77, the arp 102..105, tempo 106, reverb 91). The switches: CC_FREEZE, CC_ARP, CC_HOLD (>= 64 on). USB has
+ * none: a CC that turns the port into a microphone's host would cut off the MIDI that sent it */
 static const uint8_t PRM_CC[NPRM] = {
     [P_RES] = 71, [P_GAIN] = 26, [P_NOISE] = 27, [P_SPREAD] = 28,
     [P_W1] = 12, [P_S1] = 13, [P_MIX] = 14, [P_W2] = 15, [P_S2] = 16, [P_COARSE] = 17, [P_FINE] = 18,
@@ -113,7 +118,7 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_CUT, P_KEYT, P_FENV, P_FLFO},      {P_ATK, P_DEC, P_SUS, P_REL},    {P_LRATE, P_LSHAPE, P_VIB, P_VCA},
     {P_LSYNC, NONE, NONE, NONE},
     {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
-    {P_INPUT, P_OUT, NONE, NONE},         {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
+    {P_INPUT, P_OUT, P_USBM, NONE},       {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
 
 static void prm_defaults(void)
 {

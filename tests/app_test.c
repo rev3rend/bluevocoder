@@ -729,6 +729,81 @@ static void output(void)
     fm1_in.notes = 0;
 }
 
+/* ------------------------------------------------------- USB: MIC (a microphone on the port, no computer) --- */
+/* usbin.c's stand-in for usb_host.c (tests/usb_host_test.c tests that against a model of the SIE) */
+static void mic(void)
+{
+    static const char *const LONG[] = {"USB MIC: PLUG IN A MIC", "NO MIC: POWERED ADAPTER?",
+                                       "LOW-SPEED USB: NOT SUPPORTED", "A HUB ON A HUB: NOT SUPPORTED",
+                                       "NO MIC ON THE ADAPTER",
+                                       "MIC FORMAT NOT SUPPORTED", "MIC: ABCDEFGHIJKLMNOPQRSTUVW"};
+    uint32_t i;
+    power_cycle();
+    host_adc[FM1_ADC_MASTER] = 1023;
+    mic_sim.present = 1;
+    mic_sim.rate = 44100;
+    sim.on = 1;
+    check("USB: COMPUTER by default, KNOB 3 on GLOBAL (beside INPUT and OUTPUT)",
+          prm[P_USBM] == 0u && PAGE_KNOB[PG_GLO][2] == P_USBM && !mic_on());
+    set_page(PG_GLO);
+    host_turn(EN_K3, 1);
+    host_frame();
+    check("KNOB 3 to MIC: the port the microphone's, its name in the footer",
+          prm[P_USBM] == 1u && mic_on() && !strcmp(ui.msg, "MIC: SENNHEISER XS LAV USB-C"));
+    host_png("build/shots/mic_global.png");
+    run(FS / 4u);
+    set_page(PG_VOC);
+    ui.drawn_page = 0xFF;
+    host_frame();
+    check("VOCODER: the MIC row streaming (44.1K)", rx_state() == ST_STREAM && !strcmp(state_text(rx_state()), "44.1K"));
+    host_png("build/shots/mic_vocoder.png");
+    prm[P_RVMIX] = 0;
+    prm[P_OUT] = 1;                              /* OUTPUT USB: no computer to hear it */
+    fm1_in.notes = 1u | 1u << 7 | 1u << 12;
+    run(FS / 2u);
+    host_render(buf, 4096);
+    check("OUTPUT USB with USB MIC: the speaker plays (no computer on the port)", peak(buf, 4096, 2) > 500);
+    fm1_in.notes = 0;
+    prm[P_OUT] = 2;
+    mic_sim.rate = 48000;
+    host_frame();
+    check("a 48 kHz microphone: the resampler steers around 48000 / 44100", rx.center == 71331);
+    mic_sim.rate = 44100;
+    host_frame();
+    check("  and 44.1 kHz around 1:1", rx.center == STEP_ONE);
+    mic_sim.present = 0;                         /* unplugged: nothing comes */
+    host_frame();
+    run(FS / 4u);
+    host_frame();
+    check("no microphone: PLUG IN A MIC, the input silent",
+          !strcmp(state_text(rx_state()), "PLUG IN A MIC") && in_is(0, 0));
+    mic_sim.why = UH_MSG_FORMAT;
+    check("a microphone it cannot use: the MIC row keeps why (WRONG FORMAT)",
+          !strcmp(state_text(rx_state()), "WRONG FORMAT"));
+    mic_sim.why = 0;
+    host_clipped = 0;
+    for (i = 0; i < sizeof LONG / sizeof LONG[0]; i++) {
+        msg(LONG[i], 1);
+        ui_draw();
+    }
+    check("its messages fit the footer (a 23-letter name too)", host_clipped == 0u);
+    if (host_clipped)
+        printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
+    mic_sim.present = 1;
+    host_nor_erase();
+    tap(B_SAVE);
+    power_cycle();
+    check("USB MIC is not kept: COMPUTER after a power cycle (the update path always there)",
+          ui.saved == 0 && prm[P_USBM] == 0u && !mic_on());
+    set_page(PG_GLO);
+    host_turn(EN_K3, 1);
+    host_frame();
+    host_turn(EN_K3, -1);
+    host_frame();
+    check("KNOB 3 back to COMPUTER: the computer's port again, said", !mic_on() && !strcmp(ui.msg, "USB: COMPUTER"));
+    host_nor_erase();
+}
+
 /* ------------------------------------------------------------ the panel --- */
 static void panel_pages(void)
 {
@@ -1216,6 +1291,7 @@ int main(void)
     output();
     midi();
     reader();
+    mic();
     panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

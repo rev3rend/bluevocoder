@@ -25,6 +25,7 @@
 #define FELUCCA_UAC 1
 #define FELUCCA_UAC_48K 0
 #define FELUCCA_UAC_OUT 1
+#define FELUCCA_UAC_HOST 1       /* GLOBAL > USB MIC: the port as the host of a USB microphone (usb_host.c) */
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "FM-1_900"    /* package identity (build.py: the .fwsc marker string); the installers check it */
 #endif
