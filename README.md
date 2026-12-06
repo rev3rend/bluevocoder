@@ -8,7 +8,7 @@ Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.1
 ([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.1)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
-**Try it in your browser:** [the Blue Vocoder emulator](https://claude.ai/artifact/Evphbj66eK57joRE7cz4N7): press
+**Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
 *Switch on*; a simulated computer streams a voice-like signal in, so hold some keys (or your computer keyboard:
 <kbd>Z</kbd>–<kbd>/</kbd> and <kbd>Q</kbd>–<kbd>P</kbd>) to hear the vocoder; REC freezes the shape, SELECT turns the
 pages.
