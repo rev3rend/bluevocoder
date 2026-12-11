@@ -775,8 +775,7 @@ static void mic(void)
     host_frame();
     run(FS / 4u);
     host_frame();
-    check("no microphone: PLUG IN A MIC, the input silent",
-          !strcmp(state_text(rx_state()), "PLUG IN A MIC") && in_is(0, 0));
+    check("no microphone: MIC NONE, the input silent", !strcmp(state_text(rx_state()), "NONE") && in_is(0, 0));
     mic_sim.why = UH_MSG_FORMAT;
     check("a microphone it cannot use: the MIC row keeps why (WRONG FORMAT)",
           !strcmp(state_text(rx_state()), "WRONG FORMAT"));
@@ -807,8 +806,9 @@ static void mic(void)
 /* ------------------------------------------------------------ the panel --- */
 static void panel_pages(void)
 {
-    static const char *const SHOT[NPAGES] = {"p00_vocoder", "p01_osc1", "p02_osc2", "p03_filter", "p04_env", "p05_lfo",
-                                             "p06_lfo2", "p07_arp", "p08_reverb", "p09_mix", "p10_global", "p11_midi"};
+    static const char *const SHOT[NPAGES] = {"p00_vocoder", "p01_vocoder2", "p02_osc1", "p03_osc2", "p04_filter",
+                                             "p05_env", "p06_lfo", "p07_lfo2", "p08_arp", "p09_reverb", "p10_mix",
+                                             "p11_global", "p12_midi"};
     char name[64];
     uint32_t p, k;
     power_cycle();
@@ -885,6 +885,12 @@ static void panel_pages(void)
     host_turn(EN_K1, 25);
     host_frame();
     check("VOCODER: KNOB 1 RES 0.75 \xB7 Q 41.3", prm[P_RES] == 75u && !strcmp(ui.msg, "RES 0.75 \xB7 Q 41.3"));
+    host_turn(EN_K1, -80);
+    host_frame();
+    check("  RES 0: Q 3.0 (1.2: 3 .. 32.5 .. 50, the default 32.5 at 0.5)", prm[P_RES] == 0u &&
+                                                                          !strcmp(ui.msg, "RES 0.00 \xB7 Q 3.0"));
+    host_turn(EN_K1, 75);
+    host_frame();
 
     /* the settings record */
     host_nor_erase();
@@ -975,6 +981,14 @@ static void panel_pages(void)
     }
     msg("OSC 2 COARSE +24 ST", 0);
     ui_draw();
+    prm[P_ALGO] = 7;                             /* the widest top row and RES value: FFT512, MIC NOT ANSWERING */
+    prm[P_RES] = 100;
+    set_page(PG_VOC);
+    ui.drawn_page = 0xFF;
+    ui_draw();
+    host_png("build/shots/widest_fft512.png");
+    prm[P_ALGO] = 0;
+    prm[P_RES] = 50;
     check("layout: every page at its widest, nothing cut", host_clipped == 0u);
     if (host_clipped)
         printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
@@ -1026,12 +1040,15 @@ static void midi(void)
     host_midi(0xB0, 71, 64);
     host_render(buf, CTL);
     check("CC 74 127: FILTER 1.00 (HP top); CC 71 64: RES 0.50", prm[P_CUT] == 100u && prm[P_RES] == 50u);
-    host_midi(0xB0, CC_FREEZE, 127);
+    host_midi(0xB0, 80, 127);
+    host_render(buf, CTL);
+    check("CC 80 (FREEZE before 1.2): nothing now", !vc.freeze);
+    host_midi(0xB0, 64, 127);                    /* a sustain pedal down */
     host_midi(0xB0, CC_ARP, 127);
     host_midi(0xB0, CC_HOLD, 100);
     host_render(buf, CTL);
-    check("CC 80 / 107 / 108 >= 64: FREEZE, ARP, HOLD on", vc.freeze && arp.on && arp.hold);
-    host_midi(0xB0, CC_FREEZE, 0);
+    check("CC 64 (a sustain pedal) / 107 / 108 >= 64: FREEZE, ARP, HOLD on", vc.freeze && arp.on && arp.hold);
+    host_midi(0xB0, 64, 0);
     host_midi(0xB0, CC_ARP, 0);
     host_midi(0xB0, CC_HOLD, 63);
     host_render(buf, CTL);
@@ -1211,7 +1228,7 @@ static void reader(void)
     sr_heard(said, sizeof said, &fl);
     printf("  (on HELLO: \"%s\")\n", said);
     check("  then the whole screen (in parts: SAYs of 160 at most): the page, its values, the status",
-          strstr(said, "vocoder page.") && strstr(said, "resonance 0.50, gain 0.50, noise 0.20, spread 0.50.") && strstr(said, "freeze off") &&
+          strstr(said, "vocoder page.") && strstr(said, "resonance 0.50, gain 0.50, noise 0.20, shift 0.") && strstr(said, "freeze off") &&
           strstr(said, "0 of 6 voices") && strstr(said, "U S B audio idle") && !strstr(said, "  "));
     set_page(PG_FILT);
     frames(20);
@@ -1280,6 +1297,100 @@ static void reader(void)
     }
 }
 
+/* ------------------------------------------------------- ALGORITHM (1.2): eight vocoders --- */
+static void algorithms(void)
+{
+    static const char *const SHOT[8] = {"moog", "roland", "korg", "paia", "ems", "bark", "fft128", "fft512"};
+    char name[64];
+    uint32_t a, v;
+    power_cycle();
+    host_adc[FM1_ADC_MASTER] = 1023;
+    sim.on = 1;
+    check("ALGORITHM: MOOG by default, the VOCODER page's top row", prm[P_ALGO] == 0u && ui.page == PG_VOC);
+    drain_midi_out();
+    host_turn(EN_ALGO, 2);
+    host_frame();
+    host_render(buf, CTL);                       /* (the CC leaves with the next block) */
+    check("ALGORITHM turned: KORG, said, sent as CC 81", prm[P_ALGO] == 2u && !strcmp(ui.msg, "ALGORITHM KORG") &&
+                                                           out_find(0xB0, 81, &v) && v == prm_to_cc(P_ALGO));
+    host_midi(0xB0, 81, 127);
+    host_render(buf, CTL);
+    check("CC 81 127: FFT512 (0..127 over the eight)", prm[P_ALGO] == 7u);
+    host_frame();
+    check("  the FFTs' RES: SMOOTH", prm[P_RES] == 50u && !strcmp(prm_label(P_RES), "SMOOTH"));
+    host_turn(EN_K1, 30);
+    host_frame();
+    check("  KNOB 1 on an FFT: SMOOTH 0.80 \xB7 768 HZ (its width)", !strcmp(ui.msg, "SMOOTH 0.80 \xB7 768 HZ"));
+    host_turn(EN_K1, -30);
+    for (a = 0; a < 8u; a++) {                   /* each one sounding, and its screen */
+        prm[P_ALGO] = (uint8_t)a;
+        fm1_in.notes = 1u | 1u << 7 | 1u << 12;
+        run(FS / 4u);
+        host_render(buf, 4096);
+        set_page(PG_VOC);
+        ui.drawn_page = 0xFF;
+        host_frame();
+        snprintf(name, sizeof name, "build/shots/algo_%s.png", SHOT[a]);
+        host_png(name);
+        snprintf(name, sizeof name, "%s: sounds, its bars (%u: the bands; FFT128 all 64 bins, FFT512 the first 240)",
+                 ALGO_N[a], vc.pub_n);
+        check(name, peak(buf, 4096, 2) > 500 && vc.pub_n == (a < 6u ? VBANK[a].n : a == 6u ? 64u : 240u));
+    }
+    fm1_in.notes = 0;
+    /* VOCODER 2: the slew */
+    set_page(PG_VOC);
+    tap(B_HOME);
+    host_frame();
+    check("HOME on VOCODER: VOCODER 2, ATTACK 2.0 MS and RELEASE 20 MS by default (MOOG's)", ui.page == PG_VOC2 &&
+          PAGE_KNOB[PG_VOC2][0] == P_VATK && (prm_text(name, P_VATK), !strcmp(name, "2.0 MS")) &&
+          (prm_text(name, P_VREL), !strcmp(name, "20 MS")));
+    host_png("build/shots/vocoder2.png");
+    drain_midi_out();
+    host_turn(EN_K1, 80);
+    host_turn(EN_K2, 80);
+    host_frame();
+    host_render(buf, CTL);
+    check("  KNOB 1 / 2 to the top: ATTACK 500 MS, RELEASE 5.00 S, sent as CC 82 / 83",
+          (prm_text(name, P_VATK), !strcmp(name, "500 MS")) && !strcmp(ui.msg, "VOCODER 2 RELEASE 5.00 S") &&
+              out_find(0xB0, 83, &v) && v == 127u);
+    host_midi(0xB0, 82, 0);
+    host_render(buf, CTL);
+    check("  CC 82 0: ATTACK 0.5 MS", prm[P_VATK] == 0u && (prm_text(name, P_VATK), !strcmp(name, "0.5 MS")));
+    check("  KNOB 3: SPREAD (swapped with SHIFT)", PAGE_KNOB[PG_VOC2][2] == P_SPREAD);
+    set_page(PG_VOC);
+    check("VOCODER KNOB 4: SHIFT, 0 by default", PAGE_KNOB[PG_VOC][3] == P_SHIFT &&
+                                                  (prm_text(name, P_SHIFT), !strcmp(name, "0")));
+    prm[P_ALGO] = 0;
+    host_turn(EN_K4, 3);
+    host_frame();
+    check("  SHIFT +3 on MOOG: SHIFT +3 BANDS", !strcmp(ui.msg, "SHIFT +3 BANDS"));
+    host_turn(EN_K4, 40);
+    host_frame();
+    check("  its reach on MOOG: +15 BANDS", prm[P_SHIFT] == 128u + 15u);
+    prm[P_ALGO] = 7;
+    host_midi(0xB0, 84, 127);
+    host_render(buf, CTL);
+    check("  CC 84 127 on FFT512: +127 BINS (the reach follows the algorithm)",
+          prm[P_SHIFT] == 255u && (prm_text(name, P_SHIFT), !strcmp(name, "+127 BINS")));
+    prm[P_ALGO] = 3;
+    check("  PAIA after that: +7 BANDS (within its reach)", (prm_text(name, P_SHIFT), !strcmp(name, "+7 BANDS")));
+    host_midi(0xB0, 84, 64);
+    host_render(buf, CTL);
+    check("  CC 84 64: none", prm[P_SHIFT] == 128u);
+    prm[P_ALGO] = 0;
+    set_page(PG_VOC2);
+    tap(B_HOME);
+    host_frame();
+    check("  HOME again: VOCODER", ui.page == PG_VOC);
+    prm[P_ALGO] = 4;
+    host_nor_erase();
+    tap(B_SAVE);
+    power_cycle();
+    check("SAVE keeps the algorithm (EMS after a power cycle)", prm[P_ALGO] == 4u);
+    check("  and the slew (ATTACK 0.5 MS, RELEASE 5.00 S)", prm[P_VATK] == 0u && prm[P_VREL] == 100u);
+    host_nor_erase();
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1292,6 +1403,7 @@ int main(void)
     midi();
     reader();
     mic();
+    algorithms();
     panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

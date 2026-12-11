@@ -29,6 +29,8 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"K4", "knob 4"},              {"KNOBS", "knobs"},            {"1-4", "1 to 4"},
     {"GLO", "global"},             {"SEQ", "sequence button"},    {"REC", "record button"},
     {"-/+", "minus and plus"},     {"44.1K", "44.1 kilohertz"},
+    {"FFT128", "F F T 128"},       {"FFT512", "F F T 512"},       {"PAIA", "P A I A"},
+    {"EMS", "E M S"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 
@@ -105,7 +107,7 @@ static void spk_page(char *d, unsigned max)      /* "filter page. filter low pas
             continue;
         sp_cat(d, max, first ? " " : ", ");
         first = 0;
-        spk(d, max, PRM[id].name);
+        spk(d, max, prm_label(id));
         prm_text(v, id);
         sp_cat(d, max, " ");
         spk(d, max, v);
@@ -115,7 +117,8 @@ static void spk_page(char *d, unsigned max)      /* "filter page. filter low pas
 static void spk_status(char *d, unsigned max)    /* "freeze on, hold off, ..., C P U 40 percent" */
 {
     char b[16];
-    sp_cat(d, max, vc.freeze ? "freeze on" : "freeze off");
+    spk(d, max, ALGO_N[prm[P_ALGO] & 7u]);
+    sp_cat(d, max, vc.freeze ? " vocoder, freeze on" : " vocoder, freeze off");
     sp_cat(d, max, arp.hold ? ", hold on" : ", hold off");
     sp_cat(d, max, arp.on ? ", arpeggiator on" : ", arpeggiator off");
     if (prm[P_INPUT])

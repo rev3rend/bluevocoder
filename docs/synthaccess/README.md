@@ -23,7 +23,8 @@ Every control the FM-1 sends as a CC when you change it (the full table: [docs/S
 
 | Page | Controls (CC) |
 | --- | --- |
-| VOCODER | resonance 71, gain 26, noise 27, spread 28; freeze 80 (on / off) |
+| VOCODER | algorithm 81, resonance 71, gain 26, noise 27, shift 84; freeze 64, the sustain pedal (on / off) |
+| VOCODER 2 | attack 82, release 83, spread 28 |
 | OSC 1, OSC 2 | wave 12 / 15, shape 13 / 16, mix 14, coarse 17, fine 18 |
 | FILTER | filter (low pass, off, high pass) 74, key track 19, envelope 20, L F O 21 |
 | ENV | attack 73, decay 75, sustain 70, release 72 |
@@ -35,6 +36,8 @@ Every control the FM-1 sends as a CC when you change it (the full table: [docs/S
 - Each value is spoken as the screen shows it: MIDItoSpeech reads the CC's value through the same table the FM-1
   uses (0..127 onto the control's range), so "0.50", "592 hertz", "quarter notes" are what you would read.
 - A CC that came in over MIDI is not sent back, so changes made from a DAW are not spoken twice.
+- Two depend on the algorithm, and the file speaks them as MOOG has them: on the FFTs CC 71 is SMOOTH (its value is
+  the same 0 .. 1), and SHIFT's reach is the algorithm's (the file says MOOG's ±15 bands).
 - Not spoken: the notes (the keys and the arpeggiator) and the MIDI clock. The FM-1's screen reader
   ([fm1-reader](https://charlesvestal.github.io/fm1-reader/)) says the rest: pages, the stream from the computer,
   messages, the whole screen on request, in full words.

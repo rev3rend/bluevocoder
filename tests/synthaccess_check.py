@@ -26,7 +26,7 @@ check("the sidecar is current (as gen_synthaccess makes it now)", fresh == commi
 dev = json.loads(committed)["device"]
 src = open(params).read()
 table = re.search(r"PRM_CC\[NPRM\] = \{(.*?)\};", src, re.S).group(1)
-ccs = sorted(int(n) for n in re.findall(r"= (\d+)", table)) + [80, 107, 108]
+ccs = sorted(int(n) for n in re.findall(r"= (\d+)", table)) + [64, 107, 108]
 check(f"every CC the firmware sends is in it ({len(ccs)})", sorted(int(k) for k in dev["CC"]) == sorted(ccs))
 cc = dev["CC"]
 
@@ -44,7 +44,7 @@ check("CC 74 0 / 64 / 127: low pass 199 hertz / off / high pass 5.1 kilohertz",
 check("CC 17 85: \"oscillator 2 coarse plus 8 semitones\"", said(17, 85) == "oscillator 2 coarse plus 8 semitones")
 check("CC 22 (L F O shape) as its names", cc["22"]["enum"] == ["sine", "saw up", "saw down", "triangle", "square",
                                                                "random"])
-check("FREEZE, ARP, HOLD: on / off", all(cc[str(n)]["data"] == "offon" for n in (80, 107, 108)))
+check("FREEZE, ARP, HOLD: on / off", all(cc[str(n)]["data"] == "offon" for n in (64, 107, 108)))
 words = " ".join(e["label"] + " " + " ".join(e.get("enum", [])) for e in cc.values())
 check("words only (no symbols the reader's rules bar)", not re.search(r"[/|><*_=#\[\]{}~^@&$+%]", words))
 sys.exit(1 if failed else 0)

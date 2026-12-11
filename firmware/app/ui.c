@@ -47,7 +47,7 @@ static struct {
     int32_t px[NPK], hold[NPK];
     uint32_t hold_t[NPK];
     uint8_t hot[NPK];
-    uint8_t band_h[VB];
+    uint8_t band_h[VPUB];
     uint32_t overlaps;
     uint32_t drops_base;         /* the producer's dropouts when EDIT was pressed */
 } ui = {.drawn_page = 0xFF};
@@ -170,6 +170,24 @@ static void prm_text(char *b, uint32_t id)
         cat(p, ms < 1000u ? " MS" : " S");
         break;
     }
+    case F_SHIFT: {                              /* VOCODER 2: "+3 BANDS", "-12 BINS", "0" */
+        int32_t sh = shift_now();
+        if (!sh) {
+            str_cpy(b, "0", 24);
+            break;
+        }
+        p = snum(b, sh);
+        cat(p, prm[P_ALGO] >= ALGO_FFT ? (sh == 1 || sh == -1 ? " BIN" : " BINS")
+                                       : (sh == 1 || sh == -1 ? " BAND" : " BANDS"));
+        break;
+    }
+    case F_SLEW: {                               /* VOCODER 2: ATTACK 0.5 ms x VSLEW, RELEASE 5 ms x VSLEW */
+        uint32_t t10 = VSLEW_T10[v > 100u ? 100u : v];   /* 0.1 ms */
+        t10 = id == P_VREL ? t10 : (t10 + 5u) / 10u;
+        p = t10 < 100u ? fix(b, t10, 10u) : t10 < 10000u ? unum(b, (t10 + 5u) / 10u) : fix(b, t10 / 100u, 100u);
+        cat(p, t10 < 10000u ? " MS" : " S");
+        break;
+    }
     default: fix(b, v, 100u); break;             /* F_N01: 0.00 .. 1.00 */
     }
 }
@@ -206,10 +224,10 @@ static const char *state_text(uint32_t st)
                    "HUB ON A HUB" : w == UH_MSG_NOAUDIO ? "NOT A MIC" : w == UH_MSG_FORMAT ? "WRONG FORMAT" :
                    "NOT USABLE";
         }
-        return h == UH_ST_LOOKING ? "PLUG IN A MIC" : st != ST_STREAM &&
+        return h == UH_ST_LOOKING ? "NONE" : st != ST_STREAM &&
                st != ST_SIM ? "STARTING" : MIC_RATE() == 48000u ? "48K" : MIC_RATE() == 44100u ? "44.1K" : "OTHER RATE";
     }
-    return st == ST_STREAM ? "44.1K" : st == ST_SIM ? "SIMULATED" : st == ST_IDLE ? "IDLE" : "OFF: USB MIDI ONLY";
+    return st == ST_STREAM ? "44.1K" : st == ST_SIM ? "SIMULATED" : st == ST_IDLE ? "IDLE" : "MIDI ONLY";
 }
 
 static void lv_overlap(const char *label, const aafont_t *lf, const char *value, const aafont_t *vf)
@@ -257,7 +275,7 @@ static void draw_top(uint32_t a)
 
 #define HINT_NAV "SELECT: PAGES \xB7 HOME: VOCODER"
 static const char *const HINT[NPAGES] = {
-    "KNOBS 1-4 \xB7 REC FREEZE \xB7 SEQ HOLD", HINT_NAV, HINT_NAV, HINT_NAV, HINT_NAV, "LFO AGAIN: LFO 2 (SYNC)",
+    "ALGORITHM \xB7 HOME AGAIN: VOCODER 2", "HOME AGAIN: VOCODER \xB7 REC FREEZE", HINT_NAV, HINT_NAV, HINT_NAV, HINT_NAV, "LFO AGAIN: LFO 2 (SYNC)",
     "LFO AGAIN: LFO \xB7 PLAY: TRANSPORT", "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", HINT_NAV, "GLO AGAIN: GLOBAL",
     "GLO AGAIN: MIDI \xB7 SAVE: STORE ALL", "PLAY: START / STOP \xB7 GLO AGAIN: MIX"};
 
@@ -348,22 +366,32 @@ static void draw_load(uint32_t a)                /* CPU (the audio ISR), VOC (th
 static uint32_t sig_host(uint32_t a)
 {
     (void)a;
-    return sig_mix(sig_mix(sig_mix(2166136261u, rx_state()), drops()),
-                   usbh_why() << 24 | usbh_state() << 20 | MIC_RATE());
+    return sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, rx_state()), drops()),
+                           usbh_why() << 24 | usbh_state() << 20 | MIC_RATE()), prm[P_ALGO]);
 }
 
+/* VOCODER's top row: the algorithm on the left; the port on the right, its label beside its state ("HOST 44.1K",
+ * "MIC NONE"), or the dropouts in red ("DROPS 12") */
 static void draw_host(uint32_t a)
 {
     char b[40], *p;
-    uint32_t st = rx_state();
+    uint32_t st = rx_state(), d = drops();
+    int32_t lw;
     (void)a;
-    p = cat(b, state_text(st));
-    if (drops())
-        cnum(cat(p, " \xB7 DROPS "), drops());
-    lv_overlap(mic_on() ? "MIC" : "HOST", &AF_S, b, &AF_S);
+    p = cat(b, mic_on() ? "MIC" : "HOST");
+    p = cat(p, " ");
+    if (d)
+        cnum(cat(b, "DROPS "), d);
+    else
+        cat(p, state_text(st));
+    lv_overlap(ALGO_N[prm[P_ALGO] & 7u], &AF_S, b, &AF_S);
     cv_begin(240, 19, T_BG);
-    cv_text(8, CAP_IN(S, 19), &AF_S, mic_on() ? "MIC" : "HOST", T_MID);
-    cv_text_r(232, CAP_IN(S, 19), &AF_S, b, drops() ? T_REC : state_colour(st), T_BG);
+    cv_text(8, CAP_IN(S, 19), &AF_S, ALGO_N[prm[P_ALGO] & 7u], T_THEME);
+    lw = d ? 0 : text_w(&AF_S, mic_on() ? "MIC " : "HOST ");   /* the label dim, its state in its colour */
+    cv_text_r(232, CAP_IN(S, 19), &AF_S, b + (d ? 0 : (mic_on() ? 4 : 5)), d ? T_REC : state_colour(st), T_BG);
+    if (lw)
+        cv_text(232 - text_w(&AF_S, b + (mic_on() ? 4 : 5)) - lw, CAP_IN(S, 19), &AF_S, mic_on() ? "MIC" : "HOST",
+                T_MID);
     cv_blit(0, 28);
 }
 
@@ -388,9 +416,9 @@ static void draw_voice(uint32_t a)
 
 static uint32_t sig_bands(uint32_t a)
 {
-    uint32_t h = sig_mix(2166136261u, vc.freeze), k;
+    uint32_t h = sig_mix(sig_mix(sig_mix(2166136261u, vc.freeze), prm[P_ALGO]), vc.pub_n), k;
     (void)a;
-    for (k = 0; k < VB; k++)
+    for (k = 0; k < VPUB; k++)
         h = sig_mix(h, ui.band_h[k]);
     return h;
 }
@@ -401,15 +429,21 @@ static void draw_bands(uint32_t a)
     uint16_t c = vc.freeze ? T_ACCENT : T_THEME;
     int32_t ly = BANDS_H - (int32_t)AF_S.h, floor = ly - 1;
     (void)a;
+    static const char *const LO[8] = {"100", "200", "220", "200", "140", "50", "345", "86"};   /* the edges' Hz */
+    static const char *const HI[8] = {"4.5K", "6K", "8.6K", "4.9K", "5.4K", "13.5K", "22K", "20.7K"};
+    uint32_t n = vc.pub_n ? vc.pub_n : 1u, al = prm[P_ALGO] & 7u;
+    int32_t span = n > 56u ? 240 : 224;          /* the FFTs' bins: the whole width (FFT512: a pixel a bin) */
+    int32_t pitch = span / (int32_t)n, x0 = (240 - span) / 2 + (span - pitch * (int32_t)n) / 2;
+    int32_t w = n > 56u ? (pitch > 1 ? pitch - 1 : 1) : (pitch - 3 > 20 ? 20 : pitch - 3);
     cv_begin(240, BANDS_H, T_BG);
-    for (k = 0; k < VB; k++) {
-        int32_t x = 9 + (int32_t)k * 14, h = ui.band_h[k];
-        cv_rect(x, floor, 11, 1, T_LINE);
+    for (k = 0; k < n; k++) {                    /* the algorithm's bands (the FFTs: 16 groups of bins), centred */
+        int32_t x = x0 + (int32_t)k * pitch + (pitch - w) / 2, h = ui.band_h[k];
+        cv_rect(x, floor, w, 1, T_LINE);
         if (h)
-            cv_rect(x, floor - h, 11, h, c);
+            cv_rect(x, floor - h, w, h, c);
     }
-    cv_text(8, ly, &AF_S, "100", T_DIM);
-    cv_text_r(232, ly, &AF_S, "4.5K", T_DIM, T_BG);
+    cv_text(8, ly, &AF_S, LO[al], T_DIM);
+    cv_text_r(232, ly, &AF_S, HI[al], T_DIM, T_BG);
     if (vc.freeze)
         cv_text_in(0, ly, 240, &AF_S, "FROZEN", T_ACCENT, T_BG);
     cv_blit(0, BANDS_Y);
@@ -418,7 +452,8 @@ static void draw_bands(uint32_t a)
 static uint32_t sig_vparams(uint32_t a)
 {
     (void)a;
-    return sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, prm[P_RES]), prm[P_GAIN]), prm[P_NOISE]), prm[P_SPREAD]);
+    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, prm[P_RES]), prm[P_GAIN]), prm[P_NOISE]),
+                           prm[P_SHIFT]), prm[P_ALGO]);
 }
 
 static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KNOB 1..4 */
@@ -429,8 +464,11 @@ static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KN
     cv_begin(240, 34, T_BG);
     for (k = 0; k < 4u; k++) {
         uint32_t id = PAGE_KNOB[PG_VOC][k];
-        cv_text_in((int32_t)k * 60, 0, 60, &AF_S, PRM[id].name, T_MID, T_BG);
-        fix(b, prm[id], 100u);
+        cv_text_in((int32_t)k * 60, 0, 60, &AF_S, prm_label(id), T_MID, T_BG);
+        if (id == P_SHIFT)                       /* (the column's width: "+3", the footer says BANDS / BINS) */
+            snum(b, shift_now());
+        else
+            prm_text(b, id);
         cv_text_in((int32_t)k * 60, 15, 60, &AF_M, b, T_THEME, T_BG);
     }
     cv_blit(0, 144);
@@ -451,8 +489,8 @@ static void draw_prow(uint32_t k)                /* a knob's parameter: name, va
     if (id != NONE) {
         int32_t span = PRM[id].max - PRM[id].min, w = span ? (int32_t)(prm[id] - PRM[id].min) * 224 / span : 0;
         prm_text(b, id);
-        lv_overlap(PRM[id].name, &AF_S, b, &AF_M);
-        cv_text(8, 2, &AF_S, PRM[id].name, T_MID);
+        lv_overlap(prm_label(id), &AF_S, b, &AF_M);
+        cv_text(8, 2, &AF_S, prm_label(id), T_MID);
         cv_text_r(232, 0, &AF_M, b, T_THEME, T_BG);
         cv_rect(8, 24, 224, 6, T_LINE);
         if (id == P_CUT) {                       /* centre-off (LP left, HP right): a bar from the middle, a tick there */
@@ -527,6 +565,9 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
 {
     char b[40], *p;
     int32_t v = (int32_t)prm[id] + s;
+    if (id == P_SHIFT)                           /* (from the shift in force: this algorithm's reach) */
+        v = 128 + shift_now() + s, v = v < 128 - SHIFT_LIM[prm[P_ALGO] & 7u] ? 128 - SHIFT_LIM[prm[P_ALGO] & 7u] :
+                                         v > 128 + SHIFT_LIM[prm[P_ALGO] & 7u] ? 128 + SHIFT_LIM[prm[P_ALGO] & 7u] : v;
     v = v < PRM[id].min ? PRM[id].min : v > PRM[id].max ? PRM[id].max : v;
     if ((uint8_t)v == prm[id])
         return;
@@ -534,15 +575,18 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
     ui.saved = 0;
     if (PRM_CC[id])                              /* out as its CC (MIDI OUT on: seq_out; MIDItoSpeech speaks it) */
         ccq_push(PRM_CC[id], prm_to_cc(id));
-    int named = ui.page != PG_VOC && ui.page != PG_GLO && id != P_CUT;   /* "OSC 2 COARSE +7 ST"; "RES 0.25";
+    int named = ui.page != PG_VOC && ui.page != PG_GLO && id != P_CUT && id != P_ALGO;   /* "OSC 2 COARSE +7 ST"; "RES 0.25";
                                                                           * "FILTER LP 592 HZ" (not FILTER FILTER) */
     p = named ? cat(cat(b, PAGE_NAME[ui.page]), " ") : b;
-    p = cat(cat(p, PRM[id].name), " ");
+    p = cat(cat(p, prm_label(id)), " ");
     prm_text(p, id);
     while (*p)
         p++;
-    if (id == P_RES)                             /* gen's value too: Q 15 + 35 x */
-        fix(cat(p, " \xB7 Q "), 150u + (35u * prm[id] + 5u) / 10u, 10u);
+    if (id == P_RES && prm[P_ALGO] >= VA_FFT128)  /* the FFTs: SMOOTH, its width (vocoder.c: 1500 Hz x res^3) */
+        cat(unum(cat(p, " \xB7 "), 1500u * prm[id] * prm[id] * prm[id] / 1000000u), " HZ");
+    else if (id == P_RES)                        /* its Q too: 3 .. 32.5 .. 50 (every bank's; vocoder.c) */
+        fix(cat(p, " \xB7 Q "), prm[id] <= 50u ? 30u + (59u * prm[id] + 5u) / 10u : 150u + (35u * prm[id] + 5u) / 10u,
+            10u);
     else if (id == P_GAIN)
         fix(cat(p, " \xB7 X"), 10u + (49u * prm[id] + 5u) / 10u, 10u);
     else if (id == P_SPREAD && (prm[id] == 0u || prm[id] == 100u))
@@ -571,7 +615,8 @@ static void ui_knobs(void)
         cat(unum(cat(b, "TEMPO "), prm[P_TEMPO]), " BPM");
         msg(b, 0);
     }
-    (void)panel_enc(EN_ALGO);
+    if ((s = panel_enc(EN_ALGO)) != 0)           /* ALGORITHM: the vocoder's (VOCODER's top row shows it) */
+        prm_turn(P_ALGO, s);
 }
 
 static void ui_buttons(void)
@@ -641,10 +686,10 @@ static void ui_buttons(void)
         ui.saved = data_save() ? -1 : 1;
         msg(ui.saved > 0 ? "SAVED: EVERY SETTING" : "SAVE FAILED", ui.saved < 0);
     }
-    if (pressed & panel_mask(B_HOME)) {
+    if (pressed & panel_mask(B_HOME)) {          /* VOCODER; on it, VOCODER 2 (the slew); on that, VOCODER */
         ui.home_t0 = fm1_ms;
         ui.home_down = 1;
-        set_page(PG_VOC);
+        set_page(ui.page == PG_VOC ? PG_VOC2 : PG_VOC);
     }
     if (!panel_held(B_HOME))
         ui.home_down = 0;
@@ -666,8 +711,8 @@ static void ui_meters(void)
             ui.hold[k] = ui.hold[k] > 3 ? ui.hold[k] - 3 : 0;
     }
     snd.pk_req = 1;
-    for (k = 0; k < VB; k++)
-        ui.band_h[k] = (uint8_t)(vc.pub_env[k] * BAND_MAX_H / 255u & ~3u);
+    for (k = 0; k < VPUB; k++)
+        ui.band_h[k] = (uint8_t)(k < vc.pub_n ? vc.pub_env[k] * BAND_MAX_H / 255u & ~3u : 0u);
 }
 
 static void ui_leds(void)                        /* held buttons; REC frozen, SEQ hold, ARP on, PLAY running (blinking:

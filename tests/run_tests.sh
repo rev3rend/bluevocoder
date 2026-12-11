@@ -68,6 +68,8 @@ run "store: records in flash (A/B, CRC, a save cut at any byte, another app's da
 
 run "installer CLI (fm1_install.py) against a simulated FM-1" python3 tests/install_test.py
 
+run "vocoder banks: firmware/app/voc_banks.h as tools/gen_voc_banks.py makes it" \
+    sh -c 'python3 tools/gen_voc_banks.py | cmp -s - firmware/app/voc_banks.h'
 run "ISR budget: target cost of the audio and scan ISRs (pi32v2 disassembly)" python3 tests/target_budget.py \
     build/firmware.dis tests/target_budget.txt
 

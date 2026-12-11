@@ -84,10 +84,14 @@
         "enum": ["0.00", "0.01", "0.02", "0.03", "0.04", "0.05", "0.06", "0.07", "0.08", "0.09", "0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55", "0.56", "0.57", "0.58", "0.59", "0.60", "0.61", "0.62", "0.63", "0.64", "0.65", "0.66", "0.67", "0.68", "0.69", "0.70", "0.71", "0.72", "0.73", "0.74", "0.75", "0.76", "0.77", "0.78", "0.79", "0.80", "0.81", "0.82", "0.83", "0.84", "0.85", "0.86", "0.87", "0.88", "0.89", "0.90", "0.91", "0.92", "0.93", "0.94", "0.95", "0.96", "0.97", "0.98", "0.99", "1.00"]
       },
       "28": {
-        "label": "spread",
+        "label": "vocoder 2 spread",
         "data": "enumsplit",
         "split": [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 13, 14, 15, 16, 18, 19, 20, 21, 23, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 37, 38, 39, 41, 42, 43, 44, 46, 47, 48, 49, 51, 52, 53, 54, 56, 57, 58, 60, 61, 62, 63, 65, 66, 67, 68, 70, 71, 72, 74, 75, 76, 77, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 93, 94, 95, 96, 98, 99, 100, 101, 103, 104, 105, 107, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119, 121, 122, 123, 124, 126, 127],
         "enum": ["0.00", "0.01", "0.02", "0.03", "0.04", "0.05", "0.06", "0.07", "0.08", "0.09", "0.10", "0.11", "0.12", "0.13", "0.14", "0.15", "0.16", "0.17", "0.18", "0.19", "0.20", "0.21", "0.22", "0.23", "0.24", "0.25", "0.26", "0.27", "0.28", "0.29", "0.30", "0.31", "0.32", "0.33", "0.34", "0.35", "0.36", "0.37", "0.38", "0.39", "0.40", "0.41", "0.42", "0.43", "0.44", "0.45", "0.46", "0.47", "0.48", "0.49", "0.50", "0.51", "0.52", "0.53", "0.54", "0.55", "0.56", "0.57", "0.58", "0.59", "0.60", "0.61", "0.62", "0.63", "0.64", "0.65", "0.66", "0.67", "0.68", "0.69", "0.70", "0.71", "0.72", "0.73", "0.74", "0.75", "0.76", "0.77", "0.78", "0.79", "0.80", "0.81", "0.82", "0.83", "0.84", "0.85", "0.86", "0.87", "0.88", "0.89", "0.90", "0.91", "0.92", "0.93", "0.94", "0.95", "0.96", "0.97", "0.98", "0.99", "1.00"]
+      },
+      "64": {
+        "label": "freeze",
+        "data": "offon"
       },
       "70": {
         "label": "envelope sustain",
@@ -149,9 +153,29 @@
         "split": [0, 6, 16, 27, 38, 48, 59, 69, 80, 90, 101, 112, 122],
         "enum": ["free", "4 bars", "2 bars", "1 bar", "half notes", "quarter notes", "eighth notes", "sixteenth notes", "dotted quarter notes", "dotted eighth notes", "quarter note triplets", "eighth note triplets", "sixteenth note triplets"]
       },
-      "80": {
-        "label": "freeze",
-        "data": "offon"
+      "81": {
+        "label": "algorithm",
+        "data": "enumsplit",
+        "split": [0, 10, 28, 46, 64, 82, 100, 118],
+        "enum": ["moog", "roland", "korg", "P A I A", "E M S", "bark", "F F T 128", "F F T 512"]
+      },
+      "82": {
+        "label": "vocoder 2 attack",
+        "data": "enumsplit",
+        "split": [0, 2, 5, 7, 10, 13, 14, 15, 18, 19, 20, 21, 23, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 37, 38, 39, 41, 42, 43, 44, 46, 47, 48, 49, 51, 52, 53, 54, 56, 58, 60, 61, 62, 63, 65, 66, 67, 68, 70, 71, 72, 74, 75, 76, 77, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 93, 94, 95, 96, 98, 99, 100, 101, 103, 104, 105, 107, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119, 121, 122, 123, 124, 126, 127],
+        "enum": ["0.5 milliseconds", "0.6 milliseconds", "0.7 milliseconds", "0.8 milliseconds", "0.9 milliseconds", "1.0 milliseconds", "1.1 milliseconds", "1.2 milliseconds", "1.3 milliseconds", "1.4 milliseconds", "1.5 milliseconds", "1.6 milliseconds", "1.7 milliseconds", "1.9 milliseconds", "2.0 milliseconds", "2.1 milliseconds", "2.3 milliseconds", "2.5 milliseconds", "2.6 milliseconds", "2.8 milliseconds", "3.0 milliseconds", "3.2 milliseconds", "3.5 milliseconds", "3.7 milliseconds", "4.0 milliseconds", "4.3 milliseconds", "4.6 milliseconds", "4.9 milliseconds", "5.3 milliseconds", "5.6 milliseconds", "6.0 milliseconds", "6.5 milliseconds", "6.9 milliseconds", "7.4 milliseconds", "8.0 milliseconds", "8.5 milliseconds", "9.1 milliseconds", "9.8 milliseconds", "11 milliseconds", "12 milliseconds", "13 milliseconds", "14 milliseconds", "15 milliseconds", "16 milliseconds", "17 milliseconds", "18 milliseconds", "20 milliseconds", "21 milliseconds", "22 milliseconds", "24 milliseconds", "26 milliseconds", "28 milliseconds", "30 milliseconds", "32 milliseconds", "34 milliseconds", "36 milliseconds", "39 milliseconds", "42 milliseconds", "45 milliseconds", "48 milliseconds", "51 milliseconds", "55 milliseconds", "59 milliseconds", "63 milliseconds", "68 milliseconds", "72 milliseconds", "78 milliseconds", "83 milliseconds", "89 milliseconds", "95 milliseconds", "102 milliseconds", "110 milliseconds", "117 milliseconds", "126 milliseconds", "135 milliseconds", "144 milliseconds", "155 milliseconds", "166 milliseconds", "178 milliseconds", "190 milliseconds", "204 milliseconds", "218 milliseconds", "234 milliseconds", "251 milliseconds", "269 milliseconds", "288 milliseconds", "308 milliseconds", "331 milliseconds", "354 milliseconds", "379 milliseconds", "407 milliseconds", "436 milliseconds", "467 milliseconds", "500 milliseconds"]
+      },
+      "83": {
+        "label": "vocoder 2 release",
+        "data": "enumsplit",
+        "split": [0, 1, 2, 4, 5, 6, 7, 9, 10, 11, 13, 14, 15, 18, 19, 20, 21, 23, 24, 25, 27, 28, 29, 30, 32, 33, 34, 35, 37, 38, 39, 41, 42, 43, 44, 46, 47, 48, 49, 51, 52, 53, 54, 56, 57, 58, 60, 61, 62, 63, 65, 66, 67, 68, 70, 71, 72, 74, 75, 76, 77, 79, 80, 81, 82, 84, 85, 86, 87, 89, 90, 91, 93, 94, 95, 96, 98, 99, 100, 101, 103, 104, 105, 107, 108, 109, 110, 112, 113, 114, 115, 117, 118, 119, 121, 122, 123, 124, 126, 127],
+        "enum": ["5.0 milliseconds", "5.4 milliseconds", "5.7 milliseconds", "6.2 milliseconds", "6.6 milliseconds", "7.1 milliseconds", "7.6 milliseconds", "8.1 milliseconds", "8.7 milliseconds", "9.3 milliseconds", "10 milliseconds", "11 milliseconds", "12 milliseconds", "13 milliseconds", "14 milliseconds", "15 milliseconds", "16 milliseconds", "17 milliseconds", "19 milliseconds", "20 milliseconds", "21 milliseconds", "23 milliseconds", "25 milliseconds", "26 milliseconds", "28 milliseconds", "30 milliseconds", "32 milliseconds", "35 milliseconds", "37 milliseconds", "40 milliseconds", "43 milliseconds", "46 milliseconds", "49 milliseconds", "53 milliseconds", "56 milliseconds", "60 milliseconds", "65 milliseconds", "69 milliseconds", "74 milliseconds", "80 milliseconds", "85 milliseconds", "91 milliseconds", "98 milliseconds", "105 milliseconds", "112 milliseconds", "120 milliseconds", "129 milliseconds", "138 milliseconds", "148 milliseconds", "159 milliseconds", "170 milliseconds", "182 milliseconds", "195 milliseconds", "209 milliseconds", "224 milliseconds", "240 milliseconds", "257 milliseconds", "276 milliseconds", "295 milliseconds", "316 milliseconds", "339 milliseconds", "363 milliseconds", "389 milliseconds", "417 milliseconds", "447 milliseconds", "479 milliseconds", "513 milliseconds", "549 milliseconds", "589 milliseconds", "631 milliseconds", "676 milliseconds", "724 milliseconds", "776 milliseconds", "831 milliseconds", "891 milliseconds", "954 milliseconds", "1.02 seconds", "1.09 seconds", "1.17 seconds", "1.25 seconds", "1.34 seconds", "1.44 seconds", "1.54 seconds", "1.65 seconds", "1.77 seconds", "1.90 seconds", "2.03 seconds", "2.18 seconds", "2.34 seconds", "2.50 seconds", "2.68 seconds", "2.87 seconds", "3.08 seconds", "3.30 seconds", "3.54 seconds", "3.79 seconds", "4.06 seconds", "4.35 seconds", "4.66 seconds", "5.00 seconds"]
+      },
+      "84": {
+        "label": "shift",
+        "data": "enumsplit",
+        "split": [0, 4, 8, 12, 16, 20, 25, 29, 33, 37, 41, 46, 50, 54, 58, 62, 67, 71, 75, 79, 83, 88, 92, 96, 100, 104, 109, 113, 117, 121, 125],
+        "enum": ["minus 15 bands", "minus 14 bands", "minus 13 bands", "minus 12 bands", "minus 11 bands", "minus 10 bands", "minus 9 bands", "minus 8 bands", "minus 7 bands", "minus 6 bands", "minus 5 bands", "minus 4 bands", "minus 3 bands", "minus 2 bands", "minus 1 band", "0", "plus 1 band", "plus 2 bands", "plus 3 bands", "plus 4 bands", "plus 5 bands", "plus 6 bands", "plus 7 bands", "plus 8 bands", "plus 9 bands", "plus 10 bands", "plus 11 bands", "plus 12 bands", "plus 13 bands", "plus 14 bands", "plus 15 bands"]
       },
       "85": {
         "label": "mix carrier",
