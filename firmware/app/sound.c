@@ -12,6 +12,7 @@ enum { PK_MOD, PK_CAR, PK_OUT, NPK };
 static struct {
     int32_t in[2u * CTL];        /* the host's block (stereo Q15) */
     float car[CTL];              /* the synth's block (float, about -1 .. 1) */
+    float mod[CTL];              /* the voice, USB channel 1 (float; FREEZE's hold on it in RING .. COMB) */
     int32_t car_pk;              /* its peak this block, Q15 (snd_vocode: floats stay in FPU code) */
     int32_t echo[2u * CTL];      /* the output, as it goes back to the host (Q15) */
     uint32_t blocks;             /* blocks since boot: every HALF_FRAMES / CTL-th starts a half buffer */
@@ -57,22 +58,36 @@ static FM1_FPU float snd_soft(float z)           /* a soft clip: straight to 0.5
 /* the modulator (and, INPUT EXTERNAL, the carrier) to float, the vocoder (snd.car the carrier), the mix, the reverb,
  * the output back to Q15 (into echo). The modulator (and PROGRAM) is always USB channel 1 (left). INPUT INTERNAL: the
  * carrier is the synth (already in snd.car); EXTERNAL: the carrier is USB channel 2 (right) */
+/* the voice to float (USB channel 1, left), before the synth (COMB takes it); FREEZE in RING .. COMB holds it */
+static FM1_FPU __attribute__((noinline)) void snd_voice(uint32_t n)
+{
+    uint32_t i, a = algo_now();
+    for (i = 0; i < n; i++)
+        snd.mod[i] = (float)snd.in[2u * i] * (1.0f / 32768.0f);
+    if (a >= AL_RING && a <= AL_COMB)
+        vc_hold(snd.mod, n, vc.freeze);
+}
+
 static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
 {
-    float mod[CTL], ol[CTL], or_[CTL];
+    float *mod = snd.mod, ol[CTL], or_[CTL];
     uint32_t i, knee = 0;
     float cpk = 0.0f;
-    int ext = prm[P_INPUT] != 0u;
+    int ext = prm[P_INPUT] != 0u && algo_now() < AL_RINGSINE;   /* (RINGSINE, COMB: the synth's, always) */
     for (i = 0; i < n; i++) {
         float a;
-        mod[i] = (float)snd.in[2u * i] * (1.0f / 32768.0f);   /* channel 1 (left) */
         if (ext)
             snd.car[i] = (float)snd.in[2u * i + 1u] * (1.0f / 32768.0f);   /* channel 2 (right) */
         a = snd.car[i] < 0.0f ? -snd.car[i] : snd.car[i];
         cpk = a > cpk ? a : cpk;
     }
     snd.car_pk = cpk >= 1.0f ? 32767 : (int32_t)(cpk * 32767.0f);
-    vc_process(snd.car, mod, ol, or_, n);
+    if (algo_now() >= AL_LPC)                    /* LPC, PSOLA: the voice resynthesised (resyn.c) */
+        resyn_block(mod, ol, or_, n);
+    else
+        vc_process(snd.car, mod, ol, or_, n);
+    if (algo_now() >= AL_RING && algo_now() != AL_LPC)   /* (no bands or bins: the notes, on 88 bars) */
+        vc_pub_keys();
     {   /* the mix: the vocoder (its make-up in its level), the dry synth and the dry voice at unity at 100 % */
         float gv = 0.01f * MAKEUP * (float)prm[P_LVOC], gs = 0.01f * (float)prm[P_LSYN], gm = 0.01f * (float)prm[P_LMOD];
         for (i = 0; i < n; i++) {
@@ -121,8 +136,10 @@ static void snd_block(int32_t *out, uint32_t n)
         rx_block(snd.in, n, 0);
     snd.blocks++;
     seq_clock(n);                                /* the transport, MIDI clock out (whatever the carrier) */
-    if (prm[P_INPUT] == 0u)                      /* INTERNAL: the synth; EXTERNAL: snd_vocode takes USB channel 2 */
-        syn_block(snd.car, n);
+    snd_voice(n);
+    if (prm[P_INPUT] == 0u || algo_now() >= AL_RINGSINE)   /* INTERNAL: the synth; EXTERNAL: snd_vocode takes USB
+                                                            * channel 2 (RINGSINE and COMB: the synth, always) */
+        syn_block(snd.car, n, snd.mod);
     else if (syn.sounding || syn.keys != fm1_in.notes)
         syn_stop();                              /* (the synth's notes end; it costs nothing while EXTERNAL) */
 #if FM1_HOST

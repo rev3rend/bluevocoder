@@ -177,10 +177,14 @@ static void prm_text(char *b, uint32_t id)
             break;
         }
         p = snum(b, sh);
-        cat(p, prm[P_ALGO] >= ALGO_FFT ? (sh == 1 || sh == -1 ? " BIN" : " BINS")
+        cat(p, algo_fft() ? (sh == 1 || sh == -1 ? " BIN" : " BINS")
                                        : (sh == 1 || sh == -1 ? " BAND" : " BANDS"));
         break;
     }
+    case F_INT: unum(b, v); break;               /* LPC ORDER */
+    case F_MSI: cat(unum(b, v), " MS"); break;   /* HARMONIZE WINDOW, DELAY */
+    case F_GLIDE: cat(unum(b, v * 5u), " MS"); break;   /* LPC GLIDE: 5 ms a step */
+    case F_GRAIN: cat(fix(b, 10u + 3u * v / 10u, 10u), " P"); break;   /* PSOLA GRAIN: 1.0 .. 4.0 periods */
     case F_SLEW: {                               /* VOCODER 2: ATTACK 0.5 ms x VSLEW, RELEASE 5 ms x VSLEW */
         uint32_t t10 = VSLEW_T10[v > 100u ? 100u : v];   /* 0.1 ms */
         t10 = id == P_VREL ? t10 : (t10 + 5u) / 10u;
@@ -384,9 +388,9 @@ static void draw_host(uint32_t a)
         cnum(cat(b, "DROPS "), d);
     else
         cat(p, state_text(st));
-    lv_overlap(ALGO_N[prm[P_ALGO] & 7u], &AF_S, b, &AF_S);
+    lv_overlap(ALGO_N[algo_now()], &AF_S, b, &AF_S);
     cv_begin(240, 19, T_BG);
-    cv_text(8, CAP_IN(S, 19), &AF_S, ALGO_N[prm[P_ALGO] & 7u], T_THEME);
+    cv_text(8, CAP_IN(S, 19), &AF_S, ALGO_N[algo_now()], T_THEME);
     lw = d ? 0 : text_w(&AF_S, mic_on() ? "MIC " : "HOST ");   /* the label dim, its state in its colour */
     cv_text_r(232, CAP_IN(S, 19), &AF_S, b + (d ? 0 : (mic_on() ? 4 : 5)), d ? T_REC : state_colour(st), T_BG);
     if (lw)
@@ -429,14 +433,17 @@ static void draw_bands(uint32_t a)
     uint16_t c = vc.freeze ? T_ACCENT : T_THEME;
     int32_t ly = BANDS_H - (int32_t)AF_S.h, floor = ly - 1;
     (void)a;
-    static const char *const LO[8] = {"100", "200", "220", "200", "140", "50", "345", "86"};   /* the edges' Hz */
-    static const char *const HI[8] = {"4.5K", "6K", "8.6K", "4.9K", "5.4K", "13.5K", "22K", "20.7K"};
-    uint32_t n = vc.pub_n ? vc.pub_n : 1u, al = prm[P_ALGO] & 7u;
+    static const char *const LO[14] = {"100", "200", "220", "200", "140", "50", "345", "86", "A0", "A0", "A0", "",
+                                       "A0", "A0"};
+    static const char *const HI[14] = {"4.5K", "6K", "8.6K", "4.9K", "5.4K", "13.5K", "22K", "20.7K", "C8", "C8",
+                                       "C8", "", "C8", "C8"};   /* the edges' Hz; the newer ones: the notes, A0 .. C8
+                                                                 * (resyn.c vc_pub_keys; LPC: its coefficients) */
+    uint32_t n = vc.pub_n ? vc.pub_n : 1u, al = algo_now();
     int32_t span = n > 56u ? 240 : 224;          /* the FFTs' bins: the whole width (FFT512: a pixel a bin) */
     int32_t pitch = span / (int32_t)n, x0 = (240 - span) / 2 + (span - pitch * (int32_t)n) / 2;
     int32_t w = n > 56u ? (pitch > 1 ? pitch - 1 : 1) : (pitch - 3 > 20 ? 20 : pitch - 3);
     cv_begin(240, BANDS_H, T_BG);
-    for (k = 0; k < n; k++) {                    /* the algorithm's bands (the FFTs: 16 groups of bins), centred */
+    for (k = 0; k < (vc.pub_n ? n : 0u); k++) {   /* the algorithm's bands, or the FFTs' bins */
         int32_t x = x0 + (int32_t)k * pitch + (pitch - w) / 2, h = ui.band_h[k];
         cv_rect(x, floor, w, 1, T_LINE);
         if (h)
@@ -452,8 +459,10 @@ static void draw_bands(uint32_t a)
 static uint32_t sig_vparams(uint32_t a)
 {
     (void)a;
-    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, prm[P_RES]), prm[P_GAIN]), prm[P_NOISE]),
-                           prm[P_SHIFT]), prm[P_ALGO]);
+    return sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, prm[P_RES]), prm[P_GAIN]), prm[P_NOISE]),
+                                           prm[P_SHIFT]), prm[P_ALGO]),
+                           prm[P_LORD] | prm[P_LUNV] << 8 | prm[P_LGLIDE] << 16),
+                   prm[P_HGRID] | prm[P_HGRAIN] << 8 | prm[P_ZWIN] << 16 | ((uint32_t)prm[P_ZDELAY] << 24 ^ prm[P_ZFB]));
 }
 
 static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KNOB 1..4 */
@@ -463,10 +472,18 @@ static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KN
     (void)a;
     cv_begin(240, 34, T_BG);
     for (k = 0; k < 4u; k++) {
-        uint32_t id = PAGE_KNOB[PG_VOC][k];
+        uint32_t id = page_knob(PG_VOC, k);
+        if (id == NONE)                          /* (PSOLA's KNOB 4) */
+            continue;
         cv_text_in((int32_t)k * 60, 0, 60, &AF_S, prm_label(id), T_MID, T_BG);
-        if (id == P_SHIFT)                       /* (the column's width: "+3", the footer says BANDS / BINS) */
+        if (id == P_SHIFT)                       /* (the column's width: "+3", "50", "2.0": the footer has the unit) */
             snum(b, shift_now());
+        else if (id == P_LGLIDE)
+            unum(b, prm[id] * 5u);
+        else if (id == P_ZWIN || id == P_ZDELAY)
+            unum(b, prm[id]);
+        else if (id == P_HGRAIN)
+            fix(b, 10u + 3u * prm[id] / 10u, 10u);
         else
             prm_text(b, id);
         cv_text_in((int32_t)k * 60, 15, 60, &AF_M, b, T_THEME, T_BG);
@@ -477,13 +494,13 @@ static void draw_vparams(uint32_t a)             /* RES, GAIN, NOISE, SPREAD: KN
 /* ------------------------------------------------------------ parameter page rows --- */
 static uint32_t sig_prow(uint32_t k)
 {
-    uint32_t id = PAGE_KNOB[ui.page][k];
+    uint32_t id = page_knob(ui.page, k);
     return sig_mix(sig_mix(sig_mix(2166136261u, ui.page), k), id == NONE ? 0xFFFFu : prm[id]);
 }
 
 static void draw_prow(uint32_t k)                /* a knob's parameter: name, value, a bar */
 {
-    uint32_t id = PAGE_KNOB[ui.page][k];
+    uint32_t id = page_knob(ui.page, k);
     char b[24];
     cv_begin(240, ROW_H, T_BG);
     if (id != NONE) {
@@ -566,8 +583,8 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
     char b[40], *p;
     int32_t v = (int32_t)prm[id] + s;
     if (id == P_SHIFT)                           /* (from the shift in force: this algorithm's reach) */
-        v = 128 + shift_now() + s, v = v < 128 - SHIFT_LIM[prm[P_ALGO] & 7u] ? 128 - SHIFT_LIM[prm[P_ALGO] & 7u] :
-                                         v > 128 + SHIFT_LIM[prm[P_ALGO] & 7u] ? 128 + SHIFT_LIM[prm[P_ALGO] & 7u] : v;
+        v = 128 + shift_now() + s, v = v < 128 - SHIFT_LIM[algo_now()] ? 128 - SHIFT_LIM[algo_now()] :
+                                         v > 128 + SHIFT_LIM[algo_now()] ? 128 + SHIFT_LIM[algo_now()] : v;
     v = v < PRM[id].min ? PRM[id].min : v > PRM[id].max ? PRM[id].max : v;
     if ((uint8_t)v == prm[id])
         return;
@@ -582,7 +599,7 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
     prm_text(p, id);
     while (*p)
         p++;
-    if (id == P_RES && prm[P_ALGO] >= VA_FFT128)  /* the FFTs: SMOOTH, its width (vocoder.c: 1500 Hz x res^3) */
+    if (id == P_RES && algo_fft())  /* the FFTs: SMOOTH, its width (vocoder.c: 1500 Hz x res^3) */
         cat(unum(cat(p, " \xB7 "), 1500u * prm[id] * prm[id] * prm[id] / 1000000u), " HZ");
     else if (id == P_RES)                        /* its Q too: 3 .. 32.5 .. 50 (every bank's; vocoder.c) */
         fix(cat(p, " \xB7 Q "), prm[id] <= 50u ? 30u + (59u * prm[id] + 5u) / 10u : 150u + (35u * prm[id] + 5u) / 10u,
@@ -603,8 +620,8 @@ static void ui_knobs(void)
         set_page((uint32_t)(((int32_t)ui.page + s % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
     for (k = 0; k < 4u; k++) {
         s = panel_enc(KNOB_ROLE[k]);
-        if (s && PAGE_KNOB[ui.page][k] != NONE)
-            prm_turn(PAGE_KNOB[ui.page][k], s);
+        if (s && page_knob(ui.page, k) != NONE)
+            prm_turn(page_knob(ui.page, k), s);
     }
     if ((s = panel_enc(EN_PRESET)) != 0 && ui.arp_down) {   /* ARP held + PRESETS: the tempo */
         char b[24];

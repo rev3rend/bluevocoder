@@ -3,11 +3,11 @@
 A vocoder for the M-VAVE FM-1: your voice streams in from a computer over USB audio, or from a USB microphone plugged
 straight into the FM-1, and the FM-1's own two-oscillator synthesizer sings it, through eight vocoders (R. Luke
 DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS instruments and the Bark scale, and two
-spectral ones), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
+spectral ones) and six more ways to play the voice (ring modulation, combs, LPC, two harmonizers), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
 screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.2
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.2)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.3
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.3)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
@@ -16,7 +16,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.2.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.3.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does
@@ -37,6 +37,19 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.2.fwsc` (needs `
   3 to 50 on RES (32.5 by default); on the FFTs the knob is SMOOTH (the voice's spectrum blurred up to ~1.5 kHz wide).
   FREEZE holds all of them (the FFTs with a little movement left in); the bars show each one's bands, or the FFTs'
   bins (all 64; FFT512's first 240, a pixel each).
+- **Six more on ALGORITHM (new in 1.3),** after FFT512, where the keys play the voice itself:
+  - **RING**: the synth times the voice (ring modulation); **RINGSINE**: the same with sine waves for the synth, a far
+    simpler spectrum (the envelope and the LFO still shape it).
+  - **COMB**: no synth; each note a comb filter tuned to it on the voice, RES its FEEDBACK (up to 0.999).
+  - **LPC**: the voice analysed in real time (linear prediction, after Mark Cartwright's LPC-Toolkit and the author's
+    lukelpc) and resynthesised from a band-limited pulse train through an all-pole filter, transposed by the keys
+    (monophonic; C4 untransposed). VOCODER's knobs: ORDER, GAIN, UNVOICED, GLIDE.
+  - **PSOLA**: each note a transposition of the voice by its pitch (pitch-synchronous grains), with a pitch GRID
+    (auto-tune-like, of variable strength) and the GRAIN size.
+  - **HARMONIZE**: each note a transposition by resampling, two crossfading taps on a short delay (the author's gen~
+    harmonizer; no pitch tracking), with WINDOW, DELAY and FEEDBACK.
+  - On LPC, PSOLA and HARMONIZE GAIN is squared (x4, +12 dB, at 0.50); no note, nothing. FREEZE holds every one of
+    them. Their bars show the notes sounding, 88 from A0 to C8, each as loud as its voice.
 - **Shaping (new in 1.2):** SHIFT moves the voice's spectrum up or down the bands or bins (inharmonic on purpose);
   VOCODER 2 sets the followers' ATTACK (0.5 ms .. 0.5 s) and RELEASE (5 ms .. 5 s; on the FFTs, how fast each bin's
   level moves), 2 ms / 20 ms by default as MOOG's, and SPREAD.
@@ -50,7 +63,8 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.2.fwsc` (needs `
 - **Mix and reverb:** the dry carrier, the vocoder and the dry voice, then a tight stereo reverb.
 - **MIDI:** notes in with velocity and out from the keys, on a channel (or OMNI); a CC for every control, in and out;
   PLAY as the transport with MIDI clock out; an incoming clock followed (the arpeggiator and the synced LFO lock to
-  it). FREEZE on CC 64, so a sustain pedal freezes; ALGORITHM 81, ATTACK 82, RELEASE 83, SHIFT 84.
+  it). FREEZE on CC 64, so a sustain pedal freezes; ALGORITHM 81, ATTACK 82, RELEASE 83, SHIFT 84; the 1.3 knobs 88 .. 95,
+  118.
 - **Accessible:** speaks through the [fm1-reader](https://github.com/charlesvestal/fm1-reader) screen reader: connect
   the FM-1 by USB, open <https://charlesvestal.github.io/fm1-reader/> in Chrome or Edge, and every page, value,
   message and the USB stream's state is spoken in full words. The FM-1 stays silent on USB until a reader asks. A
@@ -64,8 +78,8 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.2.fwsc` (needs `
 | --- | --- |
 | Keys, OCT− / OCT+ | the synth (6 voices), three octaves either way |
 | SELECT | the pages: VOCODER, VOCODER 2, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (INPUT, OUTPUT, USB), MIDI |
-| KNOB 1–4 | the page's four controls (VOCODER: RES / SMOOTH, GAIN, NOISE, SHIFT; VOCODER 2: ATTACK, RELEASE, SPREAD) |
-| ALGORITHM | the vocoder: MOOG, ROLAND, KORG, PAIA, EMS, BARK, FFT128, FFT512 (VOCODER's top row shows it) |
+| KNOB 1–4 | the page's four controls (VOCODER: RES / SMOOTH / FEEDBACK, GAIN, NOISE, SHIFT; on LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN; HARMONIZE: WINDOW, GAIN, DELAY, FEEDBACK; VOCODER 2: ATTACK, RELEASE, SPREAD) |
+| ALGORITHM | MOOG, ROLAND, KORG, PAIA, EMS, BARK, FFT128, FFT512, RING, RINGSINE, COMB, LPC, PSOLA, HARMONIZE (VOCODER's top row shows it) |
 | HOME | VOCODER; on it, VOCODER 2 (held in the first 3 s after power-on: USB MIDI only, a way to the update path) |
 | ENV, FX, LFO, GLO | jump to ENV, REVERB, LFO / LFO 2, MIX / GLOBAL / MIDI |
 | REC | FREEZE the vocoder's shape |

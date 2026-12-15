@@ -29,10 +29,17 @@ static uint32_t prm_page(uint32_t id)            /* the page a parameter sits on
     return NPAGES;
 }
 
-static void label(char *d, unsigned max, uint32_t id)   /* "oscillator 2 coarse"; on VOCODER and FILTER's own: the name */
+static void label(char *d, unsigned max, uint32_t id)   /* "oscillator 2 coarse"; on VOCODER and FILTER's own: the name;
+                                                          * an algorithm's own (1.3): its name first ("L P C order") */
 {
     uint32_t p = prm_page(id);
     d[0] = 0;
+    if (id >= P_LORD && id <= P_LGLIDE)
+        spk(d, max, "LPC ");
+    else if (id >= P_ZWIN && id <= P_ZFB)
+        spk(d, max, "HARMONIZE ");
+    else if (id == P_HGRID || id == P_HGRAIN)
+        spk(d, max, "PSOLA ");
     if (p != NPAGES && p != PG_VOC && id != P_CUT) {
         spk(d, max, p == PG_LFO2 ? "LFO" : PAGE_NAME[p]);   /* ("L F O sync": the page's number is the screen's) */
         sp_cat(d, max, " ");

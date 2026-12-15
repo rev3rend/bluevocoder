@@ -279,7 +279,8 @@ then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
   ENV 20, LFO 21; ATTACK 73, DECAY 75, SUSTAIN 70, RELEASE 72; LFO RATE 76, SHAPE 22, VIBRATO 77, VCA 78, SYNC 79;
   ARP MODE 102, RATE 103, OCTAVES 104, GATE 105, TEMPO 106; REVERB MIX 91, SIZE 116, DAMP 117; CARRIER 85, VOCODER 86,
   PROGRAM 87; 1.2: ALGORITHM 81 (0..127 over the eight), VOCODER 2 ATTACK 82, RELEASE 83, SHIFT 84 (64 none, the ends
-  the algorithm's reach). Switches (≥ 64 on): FREEZE 64 (a sustain pedal; 80 before 1.2), ARP 107, HOLD 108. CC 120 /
+  the algorithm's reach); 1.3: LPC ORDER 88, UNVOICED 89, GLIDE 90; PSOLA GRID 92, GRAIN 93; HARMONIZE WINDOW 94,
+  DELAY 95, FEEDBACK 118 (ALGORITHM's 0..127 over the fourteen). Switches (≥ 64 on): FREEZE 64 (a sustain pedal; 80 before 1.2), ARP 107, HOLD 108. CC 120 /
   123: every note off. A knob turned (and
   FREEZE, ARP, HOLD, the tempo) sends its CC (MIDI OUT on); a CC received sets the value and is not sent back. The
   GLOBAL and MIDI settings have none.
@@ -312,6 +313,76 @@ then CPU / VOC on the unit; if too heavy: 6 voices, or a cheaper filter.
 
 Everything above, released: `rev3rend/bluevocoder` v1.0 (`bluevocoder-1.0.fwsc`), the web installer on GitHub Pages,
 the emulator at https://claude.ai/artifact/Evphbj66eK57joRE7cz4N7.
+
+## More algorithms (1.3, specified 2026-12-14)
+
+After FFT512, in the author's words: RING ("multiplying (time domain) the CARRIER and the PROGRAM signal"), RINGSINE
+(the same, "the CARRIER signal is sine waves ... ENVELOPE and LFO still attach"), COMB ("the CARRIER synthesizer is
+disengaged, and the keyboard / seq / arpeggiator / etc. instead activate polyphonic comb filters on the output of the
+PROGRAM signal ... RES is the feedback coefficient"), LPC (real-time analysis and BLIT / all-pole resynthesis of the
+PROGRAM, as the LPC-Toolkit; ORDER, GLIDE, UNVOICED; the keys transpose it monophonically, middle C untransposed) and
+HARMONY (the keys trigger real-time transpositions of the PROGRAM, PSOLA, with a pitch grid of variable strength on
+KNOB 1 and the grain size on KNOB 3; no note, nothing; renamed **PSOLA**, 2026-12-15, when the author added
+**HARMONIZE**: "no fundamental estimation or pitch shifting, merely sampling of the PROGRAM signal using a fixed grain
+interval with transposition by resampling (similar to a harmonizer effect) ... a polyphonic application of a short
+delay with two taps and a crossfading window function", after their gen~ Harmonizer). Built in two stages, both tried on the unit as they came.
+
+- **RING / RINGSINE**: the synth (RINGSINE: each voice one sine at oscillator 1's pitch, through its filter,
+  envelope and VCA) times the voice, sample by sample, mono, trimmed to MOOG's level. RING follows INPUT (EXTERNAL:
+  USB channel 2 times the voice); RINGSINE and COMB always use the synth.
+- **COMB**: a voice per note is a feedback comb on the voice (y = x + g y[n − D], D the note's period with its
+  vibrato, linear interpolation; 2048-sample lines, down to ~22 Hz), RES the feedback (0 .. 0.999 at 1.00, shown as
+  FEEDBACK; the author: "RES should only go up to 0.999 ... otherwise it'll blow up"), normalised by √(1 − g²) (its
+  power gain on a broadband voice undone: the level kept at any feedback; the first build's 1 − g kept the peaks at 1
+  and made high feedback ~40 dB quieter: "very very quiet" on the unit), then the voice's filter, envelope and VCA: no
+  note, nothing. Its level: a harmonic voice under a held C4 ~+11 dB over MOOG at RES 0.5, ~−11 dB at 1.0 (the narrow
+  peaks miss the voice's partials). NOISE goes into the combs,
+  following the voice's level. Tested: A3 at feedback 0.95 rings at 220 Hz's harmonics 19 dB over the gaps.
+- **FREEZE** in these three holds the voice: its last 2048 samples (46 ms) looped, the seam crossfaded (256).
+- No bars on these (no bands); ATTACK, RELEASE, SHIFT, SPREAD do nothing here.
+- **GAIN on LPC, PSOLA, HARMONIZE** is the output's level, squared: x1 at 0.25, x4 (+12 dB) at the default 0.50, x16
+  at 1.00 (the author, 2026-12-15: they were "notably quieter than the other algorithms"; on the test voice they now
+  sit ~12 dB over MOOG at the same GAIN). HARMONIZE's FEEDBACK takes GAIN out, so it holds at any GAIN.
+- **The bars, with no bands or bins** (RING, RINGSINE, COMB, PSOLA, HARMONIZE; resyn.c `vc_pub_keys`): 88, A0 .. C8,
+  a pixel wide, 2 apart (as FFT512's), each note's height its loudest voice's envelope x velocity / 127 x the LFO's
+  VCA, labelled A0 and C8 (the author: "88 bars ... representing the MIDI range of the notes sounding on the
+  keyboard"). LPC keeps its reflection coefficients.
+- **HARMONIZE** (`resyn.c`): the author's gen~ Harmonizer (sources/fxbank, Harmonizer.cpp; reimplemented, not its
+  exported code), polyphonic. The voice into one delay line (16384 samples); each held note reads it with two taps
+  half a cycle apart, swept by a phasor at (1 − ratio) / WINDOW (the ratio from C4, x vibrato) across WINDOW on top of
+  DELAY, each under clamp(1.1 sin(π phase) − 0.1, 0, 1) and its DC block: transposition by resampling, no pitch
+  estimate. A note starts its phasor at 0 (C4: one tap, the voice as it is, as the patch's reset at unison). FEEDBACK
+  sends the notes' sum back into the line (to 0.95). FREEZE stops the line. Knobs: **WINDOW** (10 .. 200 ms, 80; the
+  patch's fixed 240), GAIN, **DELAY** (0 .. 150 ms), **FEEDBACK**; CCs 94, 95, 118. No note, nothing. Tested: a fifth
+  over 200 Hz at 299.7, unison one tap, two notes, feedback bounded, freeze; its level within 1 dB of MOOG's.
+- **LPC and PSOLA** (`firmware/app/resyn.c`): the synth's voices sound nothing (their envelopes, velocity, vibrato
+  and VCA still run) and play the voice resynthesised; no note, nothing. VOCODER's knobs follow the algorithm: LPC
+  **ORDER** (4 .. 32, 16), GAIN (the output's level, x1 at 0.5), **UNVOICED** (the voicing threshold, 0.30), **GLIDE**
+  (0 .. 500 ms, 50); PSOLA **GRID** (0 .. 100 %), GAIN, **GRAIN** (1 .. 4 periods, 2); CCs 88 89 90, 92 93.
+  - The pitch: YIN (the author's lukelpc, pitch.c) on an eighth-rate copy, 60 .. 800 Hz, its dip's depth the
+    aperiodicity (voiced under UNVOICED's threshold, 0.05 .. 0.65).
+  - **CPU**: the first build ran the autocorrelation and YIN (~34k multiply-adds each) in two blocks: on the unit
+    the audio missed its deadline, dropped buffers, silence. Now the analysis is spread over a frame's 16 blocks
+    (`resyn_step`: the frame, the autocorrelation a sixth of the lags at a time, Levinson-Durbin, YIN an eighth of the
+    lags at a time), at most ~3k multiply-adds a block; the frame 512 samples, YIN at an eighth of the rate.
+  - **LPC**: a 512-sample frame every 512 (11.6 ms), pre-emphasised (0.9), Hann; autocorrelation and Levinson-Durbin (the
+    author's lpcmath.c) to ORDER reflection coefficients, interpolated between frames (stable) and stepped up to the
+    all-pole each block; the source a band-limited impulse train (a PolyBLEP saw's derivative) at the tracked pitch
+    x the newest note's ratio from C4 x vibrato, gliding; noise when unvoiced; the residual's level; de-emphasised;
+    monophonic (the newest note). The bars: the reflection coefficients. FREEZE holds the filter, level and pitch.
+    The design after the LPC-Toolkit (Mark Cartwright, CCRMA 2007), not its code. Tested: 150 Hz at C4, 300 at C5, a
+    700 Hz resonance kept an octave up (19 dB), the frozen vowel at its pitch.
+  - **PSOLA** (HARMONY before): pitch marks a period apart at the largest |x|; each note plays Hann grains GRAIN periods long,
+    centred on the newest mark, a target period apart (the tracked pitch x the note's ratio from C4, pulled to the
+    nearest semitone of A 440 by GRID); unvoiced: a 10 ms period, no grid; 4 grains a note; their overlap normalised.
+    FREEZE holds the mark. Tested: a fifth over 200 Hz at 299.8, two notes at once, GRID 100 % taking 205 Hz to 207.6.
+  - Levels: both trimmed to MOOG's, a C4 held.
+
+## v1.3 (2026-12-15)
+
+1.2 and: six more algorithms after FFT512 (RING, RINGSINE, COMB, LPC, PSOLA, HARMONIZE; "More algorithms" below), the
+88 note bars for the ones with no bands or bins, the squared GAIN on LPC, PSOLA and HARMONIZE, their words in the
+screen reader and the MIDItoSpeech file (CCs 88 .. 95, 118): `rev3rend/bluevocoder` v1.3 (`bluevocoder-1.3.fwsc`).
 
 ## v1.2 (2026-12-13)
 

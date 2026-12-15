@@ -1287,6 +1287,25 @@ static void reader(void)
         }
         check("every page's readout: no abbreviation left (only spelled letters: L F O, U S B, MIDI)", bad == 0u);
     }
+    {   /* 1.3: the new algorithms' names and knobs in words (VOCODER on LPC, PSOLA, HARMONIZE; the status) */
+        static const struct { uint8_t al; const char *say; } A13[] = {
+            {AL_RINGSINE, "algorithm ring sine"}, {AL_LPC, "algorithm L P C"}, {AL_LPC, "order 16"}, {AL_PSOLA, "P S O L A"},
+            {AL_PSOLA, "grain 1.9 periods"}, {AL_HARMONIZE, "window 80 milliseconds"}, {AL_COMB, "feedback 0.50"}};
+        uint32_t i, ok = 1, keep = prm[P_ALGO];
+        set_page(PG_VOC);
+        for (i = 0; i < sizeof A13 / sizeof A13[0]; i++) {
+            char d[SR_MAX * 3u];
+            prm[P_ALGO] = A13[i].al;
+            d[0] = 0;
+            spk_page(d, sizeof d);
+            sp_cat(d, sizeof d, ". ");
+            spk_status(d, sizeof d);
+            if (!strstr(d, A13[i].say))
+                ok = 0, printf("  (missing \"%s\" in \"%s\")\n", A13[i].say, d);
+        }
+        prm[P_ALGO] = (uint8_t)keep;
+        check("screen reader: RINGSINE, LPC, PSOLA, HARMONIZE, COMB's FEEDBACK in words", ok);
+    }
     host_sx_out_len = 0;
     frames(400);                                 /* 6.4 s without a HELLO: the reader is gone */
     {
@@ -1315,7 +1334,8 @@ static void algorithms(void)
                                                            out_find(0xB0, 81, &v) && v == prm_to_cc(P_ALGO));
     host_midi(0xB0, 81, 127);
     host_render(buf, CTL);
-    check("CC 81 127: FFT512 (0..127 over the eight)", prm[P_ALGO] == 7u);
+    check("CC 81 127: the last offered (0..127 over them all)", prm[P_ALGO] == ALGO_MAX);
+    prm[P_ALGO] = 7;                             /* FFT512 */
     host_frame();
     check("  the FFTs' RES: SMOOTH", prm[P_RES] == 50u && !strcmp(prm_label(P_RES), "SMOOTH"));
     host_turn(EN_K1, 30);
@@ -1391,6 +1411,178 @@ static void algorithms(void)
     host_nor_erase();
 }
 
+/* ------------------------------------------------------- RING, RINGSINE, COMB (1.3) --- */
+static double buf_tone(uint32_t n, double hz)    /* |DFT| of buf's left channel at hz (Hann), normalised */
+{
+    double re = 0, im = 0;
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        double w = 0.5 - 0.5 * cos(2 * M_PI * i / n), x = (double)buf[2u * i] / 32768.0;
+        re += x * w * cos(2 * M_PI * hz * i / 44100.0);
+        im += x * w * sin(2 * M_PI * hz * i / 44100.0);
+    }
+    return sqrt(re * re + im * im) / n;
+}
+
+static float rms_q15(const int32_t *b, uint32_t n)   /* the left channel's level, 0 .. 1 */
+{
+    double e = 0;
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        e += (double)b[2u * i] * b[2u * i];
+    return (float)(sqrt(e / n) / 32768.0);
+}
+
+static void feed_noise(uint32_t blocks, int16_t amp)   /* the voice: white noise (amp < 0: a steady -amp), CTL frames
+                                                         * a block, rendered; the last 8192 frames kept in buf */
+{
+    static uint32_t r = 12345;
+    static int32_t keep[2u * 8192u];
+    int16_t p[2u * CTL];
+    uint32_t b, i, k = 0;
+    for (b = 0; b < blocks; b++) {
+        for (i = 0; i < CTL; i++) {
+            r = r * 1664525u + 1013904223u;
+            p[2u * i] = p[2u * i + 1u] = amp < 0 ? (int16_t)-amp : (int16_t)((int32_t)(r >> 16) * amp / 32768);
+        }
+        uac_out_packet(p, CTL);
+        host_render(buf, CTL);
+        if (b + 8192u / CTL >= blocks)
+            memcpy(keep + 2u * CTL * k++, buf, sizeof(int32_t) * 2u * CTL);
+    }
+    memcpy(buf, keep, sizeof keep);
+}
+
+static void ring_comb(void)
+{
+    uint32_t i;
+    double h1, h2, mid;
+    char name[64];
+    power_cycle();
+    host_adc[FM1_ADC_MASTER] = 1023;
+    sim.on = 0;
+    prm[P_RVMIX] = 0;
+    check("ALGORITHM: RING, RINGSINE, COMB, LPC, PSOLA, HARMONIZE after FFT512", PRM[P_ALGO].max == AL_HARMONIZE &&
+          !strcmp(ALGO_N[AL_RING], "RING") && !strcmp(ALGO_N[AL_RINGSINE], "RINGSINE") && !strcmp(ALGO_N[AL_COMB], "COMB") &&
+          !strcmp(ALGO_N[AL_LPC], "LPC") && !strcmp(ALGO_N[AL_PSOLA], "PSOLA") &&
+          !strcmp(ALGO_N[AL_HARMONIZE], "HARMONIZE"));
+    /* RINGSINE: the voices are sines: with a steady voice (DC), A3 alone, no 440 */
+    prm[P_ALGO] = AL_RINGSINE;
+    prm[P_CUT] = 50;                             /* (the filter off) */
+    fm1_in.notes = 1u << 4;                      /* A3, 220 Hz */
+    feed_noise(800, -8000);                      /* (a steady voice) */
+    h1 = buf_tone(8192, 220.0), h2 = buf_tone(8192, 440.0) + buf_tone(8192, 660.0);
+    check("RINGSINE: A3 x a steady voice: a sine (harmonics 40 dB under)", h1 > 0.001 && h2 < h1 * 0.01);
+    prm[P_ALGO] = AL_RING;                       /* RING: the synth's saws, their harmonics */
+    feed_noise(800, -8000);
+    h1 = buf_tone(8192, 220.0), h2 = buf_tone(8192, 440.0);
+    check("RING: A3's saw x a steady voice: its harmonics there", h2 > h1 * 0.1);
+    /* COMB: noise in; no note: nothing; A3: its harmonics ring (RES the feedback) */
+    prm[P_ALGO] = AL_COMB;
+    fm1_in.notes = 0;
+    feed_noise(400, 8000);
+    check("COMB: no note, the voice in: nothing out (the carrier disengaged)", peak(buf, 8192, 2) == 0);
+    prm[P_RES] = 95;
+    fm1_in.notes = 1u << 4;
+    feed_noise(900, 8000);                       /* (the last 8192 frames of it in buf) */
+    h1 = buf_tone(8192, 220.0) + buf_tone(8192, 440.0) + buf_tone(8192, 660.0);
+    mid = buf_tone(8192, 330.0) + buf_tone(8192, 550.0) + buf_tone(8192, 770.0);
+    {
+        char what[96];
+        snprintf(what, sizeof what, "COMB A3, FEEDBACK 0.95: noise rings at 220 Hz's harmonics (%.0f dB over between)",
+                 20 * log10(h1 / (mid + 1e-12)));
+        check(what, h1 > mid * 5.0);
+    }
+    check("  RES is FEEDBACK on COMB", !strcmp(prm_label(P_RES), "FEEDBACK"));
+    /* COMB's level against MOOG's: a C4 held, a noise voice, RES 0.5 and 1.0 (feedback 0.999: no blowing up) */
+    {
+        double moog, comb, top;
+        char what[120];
+        uint32_t j, finite = 1;
+        prm[P_RES] = 50;
+        fm1_in.notes = 1u << 7;                  /* C4 */
+        sim.on = 1;                              /* (the simulated voice: harmonic, as a singer's) */
+        prm[P_ALGO] = 0;
+        run(FS / 2u);
+        host_render(buf, 8192);
+        moog = (double)rms_q15(buf, 8192);
+        prm[P_ALGO] = AL_COMB;
+        run(FS / 2u);
+        host_render(buf, 8192);
+        comb = (double)rms_q15(buf, 8192);
+        prm[P_RES] = 100;
+        run(FS);
+        host_render(buf, 8192);
+        top = (double)rms_q15(buf, 8192);
+        sim.on = 0;
+        for (j = 0; j < 2u * 8192u; j++)
+            finite &= buf[j] > -40000 && buf[j] < 40000;
+        snprintf(what, sizeof what, "COMB: level against MOOG's %+.1f dB at RES 0.5, %+.1f at 1.0 (feedback 0.999)",
+                 20 * log10(comb / moog), 20 * log10(top / moog));
+        check(what, comb > moog * 1.6 && comb < moog * 5.0 && top > moog * 0.1 && finite);
+        prm[P_RES] = 50;
+    }
+    fm1_in.notes = 0;
+    /* LPC and PSOLA: VOCODER's knobs follow the algorithm; their screens */
+    prm[P_ALGO] = AL_LPC;
+    set_page(PG_VOC);
+    check("LPC: VOCODER's knobs ORDER, GAIN, UNVOICED, GLIDE", page_knob(PG_VOC, 0) == P_LORD &&
+          page_knob(PG_VOC, 1) == P_GAIN && page_knob(PG_VOC, 2) == P_LUNV && page_knob(PG_VOC, 3) == P_LGLIDE);
+    host_turn(EN_K1, 8);
+    host_frame();
+    check("  KNOB 1: ORDER 24", prm[P_LORD] == 24u && !strcmp(ui.msg, "ORDER 24"));
+    host_turn(EN_K4, 20);
+    host_frame();
+    check("  KNOB 4: GLIDE 150 MS", !strcmp(ui.msg, "GLIDE 150 MS"));
+    ui.drawn_page = 0xFF;
+    host_frame();
+    host_png("build/shots/algo_lpc.png");
+    prm[P_ALGO] = AL_PSOLA;
+    check("PSOLA: GRID, GAIN, GRAIN (KNOB 4 none)", page_knob(PG_VOC, 0) == P_HGRID && page_knob(PG_VOC, 2) == P_HGRAIN &&
+                                                          page_knob(PG_VOC, 3) == NONE);
+    host_turn(EN_K3, 80);
+    host_frame();
+    check("  KNOB 3 to the top: GRAIN 4.0 P (periods)", prm[P_HGRAIN] == 100u && !strcmp(ui.msg, "GRAIN 4.0 P"));
+    ui.drawn_page = 0xFF;
+    host_frame();
+    host_png("build/shots/algo_harmony.png");
+    prm[P_ALGO] = AL_HARMONIZE;
+    check("HARMONIZE: WINDOW, GAIN, DELAY, FEEDBACK (80 MS by default)", page_knob(PG_VOC, 0) == P_ZWIN &&
+          page_knob(PG_VOC, 2) == P_ZDELAY && page_knob(PG_VOC, 3) == P_ZFB && (prm_text(name, P_ZWIN), !strcmp(name, "80 MS")));
+    ui.drawn_page = 0xFF;
+    host_frame();
+    host_png("build/shots/algo_harmonize.png");
+    prm[P_ALGO] = AL_RING;                       /* the notes on 88 bars, A0 .. C8 */
+    fm1_in.notes = 1u << 7 | 1u << 11 | 1u << 14;   /* (C4, E4, G4) */
+    run(FS / 4u);
+    ui.drawn_page = 0xFF;
+    host_frame();
+    host_png("build/shots/algo_ring_keys.png");
+    {
+        uint32_t lit = 0;
+        for (i = 0; i < 88u; i++)
+            lit += ui.band_h[i] != 0;
+        check("RING: the notes on 88 bars (C4 E4 G4: three lit), A0 .. C8", vc.pub_n == 88u && lit == 3u);
+    }
+    fm1_in.notes = 0;
+    run(FS);
+    host_clipped = 0;
+    ui.overlaps = 0;
+    prm[P_LORD] = 32, prm[P_LUNV] = 100, prm[P_LGLIDE] = 100, prm[P_HGRID] = 100, prm[P_HGRAIN] = 100;
+    prm[P_ZWIN] = 200, prm[P_ZDELAY] = 150, prm[P_ZFB] = 95;
+    for (i = AL_LPC; i <= AL_HARMONIZE; i++) {
+        prm[P_ALGO] = (uint8_t)i;
+        ui.drawn_page = 0xFF;
+        ui_draw();
+    }
+    check("  their widest values fit (nothing cut, no label into its value)", host_clipped == 0u && ui.overlaps == 0u);
+    if (host_clipped)
+        printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
+    prm_defaults();
+    prm[P_ALGO] = 0;
+    prm[P_RES] = 50;
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1404,6 +1596,7 @@ int main(void)
     reader();
     mic();
     algorithms();
+    ring_comb();
     panel_pages();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;

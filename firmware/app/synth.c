@@ -43,7 +43,14 @@ typedef struct {
     float ic1, ic2;              /* the filter's states */
     uint32_t age;
     uint8_t note, stage;
+    uint16_t cw;                 /* COMB: its delay line's write index */
 } voice_t;
+
+/* COMB (1.3): a delay line a voice, 2048 samples (down to ~22 Hz; the pool, zero at boot) */
+#define SC_LEN 2048u
+static float syn_comb[NV][SC_LEN] __attribute__((section(".pool")));
+enum { SRC_OSC, SRC_SINE, SRC_COMB, SRC_NONE };  /* what a voice sounds: its oscillators, a sine, a comb on the voice;
+                                                  * nothing (LPC, PSOLA: resyn.c sounds the notes, the envelopes run) */
 
 static struct {
     voice_t v[NV];
@@ -54,6 +61,8 @@ static struct {
     uint8_t vel[128];            /* each note's velocity, as its note-on set it (the keys: KEY_VEL) */
     float lfo_ph, lfo_sh;        /* the LFO: its phase (0 .. 1), the random value it holds */
     uint32_t rng;
+    float nenv;                  /* COMB: the voice's follower (NOISE into the combs) */
+    float vib_now, vca_now;      /* this block's vibrato (a pitch ratio) and LFO level (VCA): resyn.c's notes */
     volatile uint8_t stop_req;   /* app_audio_stop: every voice silent and forgotten */
     volatile uint8_t sounding;   /* voices with an envelope (the screen) */
     volatile uint32_t lit;       /* the note keys that sound (their LEDs) */
@@ -289,6 +298,9 @@ typedef struct {                 /* a block's settings, mapped once from prm[] *
     float wv1, wv2;              /* WAVE: saw side 0 .. pulse side 1 */
     float mix, ratio2, vib, base_oct, keyt, fenv, flfo, vca, sus, m_atk, m_dec, m_rel, lfo;
     uint32_t fmode;              /* the filter: 0 off, 1 low-pass, 2 high-pass */
+    uint32_t src;                /* SRC_*: ALGORITHM RINGSINE a sine, COMB a comb (vocoder.c) */
+    float fb;                    /* COMB: the feedback, 0 .. 0.999 (RES) */
+    float noise;                 /* COMB: NOISE's amount into the combs */
 } syn_set_t;
 
 /* one oscillator, one sample: the pulse (PolyBLEP at its edges) and its integral; WAVE crossfades */
@@ -325,7 +337,14 @@ static FM1_FPU void osc_start(uint32_t *ph, float *c, float w, float dt)
     *ph = (uint32_t)(t * 16777216.0f) << 8;
 }
 
-static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint32_t n)
+/* RINGSINE: sin(2 pi phase), a parabola refined (within 0.1 %) */
+static FM1_FPU SY_HOT float sy_sine(uint32_t ph)
+{
+    float t = (float)(int32_t)ph * (1.0f / 2147483648.0f), y = 4.0f * t * (1.0f - (t < 0.0f ? -t : t));
+    return 0.225f * (y * (y < 0.0f ? -y : y) - y) + y;   /* (t 0 .. 1: 0 .. pi; -1 .. 0: pi .. 2 pi) */
+}
+
+static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint32_t n, const float *in)
 {
     float e0 = v->env, e1, de, f_oct, f, g, a1, a2, a3, x, gain0, dt1, dt2, r1, r2;
     float w1 = s->w1, w2 = s->w2, n1, n2;
@@ -343,6 +362,11 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
             e1 = 0.0f, v->stage = VS_IDLE;
     }
     de = (e1 - e0) * (1.0f / (float)CTL);
+    if (s->src == SRC_NONE) {                    /* LPC, PSOLA: the envelope alone (resyn.c reads it) */
+        v->env = e1;
+        (void)o, (void)in;
+        return;
+    }
     /* pitch: the note, vibrato; oscillator 2 at its ratio (kept below ~0.45 FS) */
     {
         float p = (float)note_inc(v->note) * s->vib, p2 = p * s->ratio2, lim = 0.45f * 4294967296.0f;
@@ -363,6 +387,12 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
         v->fresh = 0;
         osc_start(&v->ph1, &v->c1, w1, dt1);
         osc_start(&v->ph2, &v->c2, w2, dt2);
+        if (s->src == SRC_COMB) {                /* (a comb from silence: nothing of the last note's) */
+            uint32_t k;
+            float *d = syn_comb[v - syn.v];
+            for (k = 0; k < SC_LEN; k++)
+                d[k] = 0.0f;
+        }
     }
     /* the filter: cutoff in octaves above 20 Hz, its coefficients (TPT state-variable, k = 1 / Q = sqrt 2) */
     f_oct = s->base_oct + s->keyt * ((float)v->note - 60.0f) * (1.0f / 12.0f) + s->fenv * 6.0f * e0 +
@@ -375,7 +405,55 @@ static FM1_FPU void voice_render(voice_t *v, const syn_set_t *s, float *o, uint3
     a2 = g * a1;
     a3 = g * a2;
     gain0 = VLEVEL * (1.0f - s->vca + s->vca * 0.5f * (s->lfo + 1.0f)) * 0.01f * (float)v->vel;   /* (vel 100 = 1) */
-    for (i = 0; i < n; i++) {
+    if (s->src == SRC_COMB) {                    /* COMB: y = x + fb y[n - D], D the note's period (its vibrato too) */
+        float *d = syn_comb[v - syn.v], per = 1.0f / dt1, fb = s->fb, norm = vc_sqrt(1.0f - fb * fb);
+        uint32_t w = v->cw;
+        per = per < 2.0f ? 2.0f : per > (float)(SC_LEN - 2u) ? (float)(SC_LEN - 2u) : per;
+        for (i = 0; i < n; i++) {
+            float rp = (float)w - per, fr, y, v1, v2, v3;
+            uint32_t r0;
+            if (rp < 0.0f)
+                rp += (float)SC_LEN;
+            r0 = (uint32_t)rp;
+            fr = rp - (float)r0;
+            y = d[r0 & (SC_LEN - 1u)];
+            y = in[i] + fb * (y + fr * (d[(r0 + 1u) & (SC_LEN - 1u)] - y));
+            d[w] = y;
+            w = (w + 1u) & (SC_LEN - 1u);
+            y *= norm;                           /* (its power gain 1 / (1 - fb^2): the voice's level kept on average;
+                                                  * 1.3's first build x (1 - fb): its peaks at 1, the whole far quieter) */
+            if (s->fmode) {
+                v3 = y - v->ic2;
+                v1 = a1 * v->ic1 + a2 * v3;
+                v2 = v->ic2 + a2 * v->ic1 + a3 * v3;
+                v->ic1 = 2.0f * v1 - v->ic1;
+                v->ic2 = 2.0f * v2 - v->ic2;
+                y = s->fmode == 1u ? v2 : y - 1.41421356f * v1 - v2;
+            }
+            e0 += de;
+            o[i] += y * e0 * gain0 * 4.0f;       /* (x 4: VLEVEL is the oscillators' level, the voice is ~1) */
+        }
+        v->cw = (uint16_t)w;
+        n = 0;                                   /* (the loop below has nothing left to do) */
+    }
+    if (s->src == SRC_SINE) {                    /* RINGSINE: oscillator 1's pitch as a sine (the filter, the rest) */
+        for (i = 0; i < n; i++) {
+            float y = sy_sine(v->ph1), v1, v2, v3;
+            v->ph1 += inc1;
+            if (s->fmode) {
+                v3 = y - v->ic2;
+                v1 = a1 * v->ic1 + a2 * v3;
+                v2 = v->ic2 + a2 * v->ic1 + a3 * v3;
+                v->ic1 = 2.0f * v1 - v->ic1;
+                v->ic2 = 2.0f * v2 - v->ic2;
+                y = s->fmode == 1u ? v2 : y - 1.41421356f * v1 - v2;
+            }
+            e0 += de;
+            o[i] += y * e0 * gain0;
+        }
+        n = 0;
+    }
+    for (i = 0; i < n; i++) {                    /* the oscillators (1.0's loop) */
         float o1 = osc_tick(&v->ph1, &v->c1, inc1, w1, s->wv1, n1, dt1, r1);
         float o2 = osc_tick(&v->ph2, &v->c2, inc2, w2, s->wv2, n2, dt2, r2);
         float y = o1 + s->mix * (o2 - o1), v1, v2, v3;
@@ -441,10 +519,16 @@ static FM1_FPU void syn_settings(syn_set_t *s, uint32_t n)
     s->m_atk = sy_time_mult(prm[P_ATK], 0.001f, 12.288f, 1.7918f);   /* 1 ms .. 5 s, to the peak */
     s->m_dec = sy_time_mult(prm[P_DEC], 0.001f, 12.288f, 4.0f);
     s->m_rel = sy_time_mult(prm[P_REL], 0.001f, 12.966f, 4.0f);      /* 1 ms .. 8 s */
+    s->src = algo_now() == AL_RINGSINE ? SRC_SINE : algo_now() == AL_COMB ? SRC_COMB :
+             algo_now() >= AL_LPC ? SRC_NONE : SRC_OSC;
+    syn.vib_now = s->vib;
+    syn.vca_now = 1.0f - s->vca + s->vca * 0.5f * (s->lfo + 1.0f);
+    s->fb = 0.00999f * (float)(prm[P_RES] > 100u ? 100u : prm[P_RES]);   /* COMB: RES is the feedback, 0 .. 0.999 */
+    s->noise = 0.01f * (float)prm[P_NOISE];      /* COMB: NOISE into the combs, following the voice's level */
 }
 
-/* n frames of the carrier (float, about -1 .. 1) into o[]: the notes, then the voices */
-static FM1_FPU __attribute__((noinline)) void syn_block(float *o, uint32_t n)
+/* n frames of the carrier (float, about -1 .. 1) into o[]: the notes, then the voices (in: the voice, COMB's input) */
+static FM1_FPU __attribute__((noinline)) void syn_block(float *o, uint32_t n, const float *in)
 {
     syn_set_t s;
     uint32_t i, on = 0, lit = 0;
@@ -452,11 +536,22 @@ static FM1_FPU __attribute__((noinline)) void syn_block(float *o, uint32_t n)
         syn_stop();
     syn_notes(n);
     syn_settings(&s, n);
+    if (s.src == SRC_COMB) {                     /* the combs' input: the voice, and NOISE following its level (a
+                                                  * follower up 10, down 400 samples, as the vocoder's noise) */
+        static float xin[CTL];
+        for (i = 0; i < n; i++) {
+            float a = in[i] < 0.0f ? -in[i] : in[i];
+            syn.nenv += (a > syn.nenv ? 0.1f : 0.0025f) * (a - syn.nenv);
+            syn.rng = syn.rng * 1664525u + 1013904223u;
+            xin[i] = in[i] + s.noise * syn.nenv * (float)(int32_t)syn.rng * (1.0f / 2147483648.0f);
+        }
+        in = xin;
+    }
     for (i = 0; i < n; i++)
         o[i] = 0.0f;
     for (i = 0; i < NV; i++)
         if (syn.v[i].stage != VS_IDLE) {
-            voice_render(&syn.v[i], &s, o, n);
+            voice_render(&syn.v[i], &s, o, n, in);
             on++;
         }
     for (i = 0; i < 27u; i++) {                  /* the keys whose note sounds (their LEDs) */

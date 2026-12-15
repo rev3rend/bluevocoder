@@ -27,9 +27,16 @@ enum {
                                                   * magnitudes' slew), 0 .. 100 on VSLEW (20: MOOG's 2 ms / 20 ms) */
     P_SHIFT,                                     /* VOCODER 2: the voice's spectrum shifted, 128 + bands (bins), within
                                                   * the algorithm's SHIFT_LIM either way */
+    P_LORD, P_LUNV, P_LGLIDE,                    /* LPC (1.3): ORDER (4 .. 32), UNVOICED (the threshold), GLIDE (0 .. 500
+                                                  * ms) on VOCODER KNOB 1, 3, 4 */
+    P_ZWIN, P_ZDELAY, P_ZFB,                     /* HARMONIZE (1.3): WINDOW (10 .. 200 ms), DELAY (0 .. 150 ms), FEEDBACK
+                                                  * (0 .. 0.95) on VOCODER KNOB 1, 3, 4 */
+    P_HGRID, P_HGRAIN,                           /* PSOLA (1.3): GRID (the pitch grid's strength), GRAIN (its size, in
+                                                  * periods) on VOCODER KNOB 1, 3 */
     NPRM
 };
-enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH, F_SLEW, F_SHIFT };   /* how a value is shown */
+enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH, F_SLEW, F_SHIFT, F_INT,
+       F_GLIDE, F_GRAIN, F_MSI };   /* how a value is shown */
 enum { PG_VOC, PG_VOC2, PG_OSC1, PG_OSC2, PG_FILT, PG_ENV, PG_LFO, PG_LFO2, PG_ARP, PG_REV, PG_MIX, PG_GLO, PG_MIDI,
        NPAGES };
 
@@ -47,8 +54,12 @@ static const char *const ARPR_N[6] = {"1/4", "1/8", "1/8T", "1/16", "1/16T", "1/
 static const char *const OUT_N[3] = {"INTERNAL", "USB", "BOTH"};
 static const char *const IN_N[2] = {"INTERNAL", "EXTERNAL"};
 static const char *const USBM_N[2] = {"COMPUTER", "MIC"};
-static const char *const ALGO_N[8] = {"MOOG", "ROLAND", "KORG", "PAIA", "EMS", "BARK", "FFT128", "FFT512"};
-#define ALGO_FFT 6u              /* ALGO_N's first FFT (vocoder.c VA_FFT128): RES is SMOOTH from here */
+static const char *const ALGO_N[14] = {"MOOG", "ROLAND", "KORG", "PAIA", "EMS", "BARK", "FFT128", "FFT512",
+                                        "RING", "RINGSINE", "COMB", "LPC", "PSOLA", "HARMONIZE"};
+#define ALGO_MAX 13u             /* the last one offered */
+enum { AL_FFT128 = 6, AL_FFT512, AL_RING, AL_RINGSINE, AL_COMB, AL_LPC, AL_PSOLA, AL_HARMONIZE };   /* (vocoder.c VA_*) */
+static uint32_t algo_now(void) { return prm[P_ALGO] <= ALGO_MAX ? prm[P_ALGO] : 0u; }
+static int algo_fft(void) { return algo_now() == AL_FFT128 || algo_now() == AL_FFT512; }
 /* LFO SYNC: FREE, then a cycle of so many quarter notes (LSYNC_Q4 x 1/12: exact in twelfths) */
 static const char *const LSYNC_N[13] = {"FREE", "4 BARS", "2 BARS", "1 BAR", "1/2", "1/4", "1/8", "1/16", "1/4.",
                                         "1/8.", "1/4T", "1/8T", "1/16T"};
@@ -86,9 +97,14 @@ static const prm_t PRM[NPRM] = {
     [P_CLKOUT] = {"CLOCK OUT", 0, 1, 1, F_ENUM, ONOFF_N},
     [P_MIDIOUT] = {"MIDI OUT", 0, 1, 1, F_ENUM, ONOFF_N},
     [P_USBM] = {"USB", 0, 1, 0, F_ENUM, USBM_N},
-    [P_ALGO] = {"ALGORITHM", 0, 7, 0, F_ENUM, ALGO_N},
+    [P_ALGO] = {"ALGORITHM", 0, ALGO_MAX, 0, F_ENUM, ALGO_N},
     [P_VATK] = {"ATTACK", 0, 100, 20, F_SLEW, 0}, [P_VREL] = {"RELEASE", 0, 100, 20, F_SLEW, 0},
     [P_SHIFT] = {"SHIFT", 0, 255, 128, F_SHIFT, 0},
+    [P_LORD] = {"ORDER", 4, 32, 16, F_INT, 0},   [P_LUNV] = {"UNVOICED", 0, 100, 30, F_N01, 0},
+    [P_LGLIDE] = {"GLIDE", 0, 100, 10, F_GLIDE, 0},   /* 5 ms a step */
+    [P_ZWIN] = {"WINDOW", 10, 200, 80, F_MSI, 0}, [P_ZDELAY] = {"DELAY", 0, 150, 0, F_MSI, 0},
+    [P_ZFB] = {"FEEDBACK", 0, 95, 0, F_N01, 0},
+    [P_HGRID] = {"GRID", 0, 100, 0, F_PCT, 0},   [P_HGRAIN] = {"GRAIN", 0, 100, 33, F_GRAIN, 0},   /* 1 + 3 x: 1 .. 4 periods */
 };
 
 /* MIDI CC for each parameter (0: none), in and out: 0..127 onto the parameter's range (prm_from_cc / prm_to_cc).
@@ -105,13 +121,15 @@ static const uint8_t PRM_CC[NPRM] = {
     [P_RVMIX] = 91, [P_RVSIZE] = 116, [P_RVDAMP] = 117,
     [P_LSYN] = 85, [P_LVOC] = 86, [P_LMOD] = 87,
     [P_ALGO] = 81, [P_VATK] = 82, [P_VREL] = 83, [P_SHIFT] = 84,
+    [P_LORD] = 88, [P_LUNV] = 89, [P_LGLIDE] = 90, [P_HGRID] = 92, [P_HGRAIN] = 93,
+    [P_ZWIN] = 94, [P_ZDELAY] = 95, [P_ZFB] = 118,
 };
 /* SHIFT's reach per algorithm: a bank's bands - 1, FFT128's usable bins - 1, FFT512's 127 (half its bins, ~11 kHz:
  * the setting is a byte; vocoder_test checks them against the banks); its CC: 64 none, 0 .. 127 over -reach .. +reach */
-static const uint8_t SHIFT_LIM[8] = {15, 9, 19, 7, 15, 23, 63, 127};
+static const uint8_t SHIFT_LIM[14] = {15, 9, 19, 7, 15, 23, 63, 127, 0, 0, 0, 0, 0, 0};   /* (none on the newer ones) */
 static int32_t shift_now(void)                   /* the shift in force: prm[P_SHIFT] within this algorithm's reach */
 {
-    int32_t s = (int32_t)prm[P_SHIFT] - 128, l = SHIFT_LIM[prm[P_ALGO] & 7u];
+    int32_t s = (int32_t)prm[P_SHIFT] - 128, l = SHIFT_LIM[algo_now()];
     return s > l ? l : s < -l ? -l : s;
 }
 /* VOCODER 2's slew: the time at 0 .. 100 over its base (ATTACK 0.5 ms, RELEASE 5 ms): x4 by 20 (MOOG's 2 ms / 20 ms,
@@ -145,14 +163,14 @@ static const float VSLEW[101] = {
 
 static const char *prm_label(uint32_t id)        /* its name as shown and said: RES is SMOOTH on the FFTs */
 {
-    return id == P_RES && prm[P_ALGO] >= ALGO_FFT ? "SMOOTH" : PRM[id].name;
+    return id != P_RES ? PRM[id].name : algo_fft() ? "SMOOTH" : algo_now() == AL_COMB ? "FEEDBACK" : PRM[id].name;
 }
 
 static uint32_t prm_from_cc(uint32_t id, uint32_t v)   /* 0..127 -> the parameter's range (rounded) */
 {
     uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
     if (id == P_SHIFT) {                         /* 64: none; the ends: this algorithm's reach */
-        int32_t l = SHIFT_LIM[prm[P_ALGO] & 7u], d = (int32_t)v - 64, s = (d * l + (d < 0 ? -31 : 31)) / 63;
+        int32_t l = SHIFT_LIM[algo_now()], d = (int32_t)v - 64, s = l ? (d * l + (d < 0 ? -31 : 31)) / 63 : 0;
         return (uint32_t)(128 + (s > l ? l : s < -l ? -l : s));
     }
     return PRM[id].min + (v * span + 63u) / 127u;
@@ -162,7 +180,7 @@ static uint32_t prm_to_cc(uint32_t id)           /* the parameter -> 0..127 (rou
 {
     uint32_t span = (uint32_t)(PRM[id].max - PRM[id].min);
     if (id == P_SHIFT) {
-        int32_t l = SHIFT_LIM[prm[P_ALGO] & 7u], s = shift_now(), v = 64 + (s * 63 + (s < 0 ? -l / 2 : l / 2)) / l;
+        int32_t l = SHIFT_LIM[algo_now()], s = shift_now(), v = l ? 64 + (s * 63 + (s < 0 ? -l / 2 : l / 2)) / l : 64;
         return (uint32_t)(v < 0 ? 0 : v > 127 ? 127 : v);
     }
     return span ? ((uint32_t)(prm[id] - PRM[id].min) * 127u + span / 2u) / span : 0u;
@@ -178,6 +196,20 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_LSYNC, NONE, NONE, NONE},
     {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
     {P_INPUT, P_OUT, P_USBM, NONE},       {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
+
+/* a page's knob k: VOCODER's follow the algorithm (LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN) */
+static uint32_t page_knob(uint32_t p, uint32_t k)
+{
+    static const uint8_t LPC_K[4] = {P_LORD, P_GAIN, P_LUNV, P_LGLIDE}, HARM_K[4] = {P_HGRID, P_GAIN, P_HGRAIN, NONE},
+                         HZ_K[4] = {P_ZWIN, P_GAIN, P_ZDELAY, P_ZFB};
+    if (p == PG_VOC && algo_now() == AL_LPC)
+        return LPC_K[k & 3u];
+    if (p == PG_VOC && algo_now() == AL_PSOLA)
+        return HARM_K[k & 3u];
+    if (p == PG_VOC && algo_now() == AL_HARMONIZE)
+        return HZ_K[k & 3u];
+    return PAGE_KNOB[p][k & 3u];
+}
 
 static void prm_defaults(void)
 {

@@ -31,6 +31,8 @@ static const char *const SPK_TOK[][2] = {        /* the screen's tokens and how 
     {"-/+", "minus and plus"},     {"44.1K", "44.1 kilohertz"},
     {"FFT128", "F F T 128"},       {"FFT512", "F F T 512"},       {"PAIA", "P A I A"},
     {"EMS", "E M S"},
+    {"RINGSINE", "ring sine"},     {"LPC", "L P C"},              {"PSOLA", "P S O L A"},   /* (1.3) */
+    {"P", "periods"},              {"A0", "A 0"},                 {"C8", "C 8"},
 };
 #define NSPK (sizeof SPK_TOK / sizeof SPK_TOK[0])
 
@@ -102,7 +104,7 @@ static void spk_page(char *d, unsigned max)      /* "filter page. filter low pas
     spk(d, max, PAGE_NAME[ui.page]);
     sp_cat(d, max, " page.");
     for (k = 0; k < 4u; k++) {
-        uint32_t id = PAGE_KNOB[ui.page][k];
+        uint32_t id = page_knob(ui.page, k);
         if (id == NONE)
             continue;
         sp_cat(d, max, first ? " " : ", ");
@@ -117,11 +119,12 @@ static void spk_page(char *d, unsigned max)      /* "filter page. filter low pas
 static void spk_status(char *d, unsigned max)    /* "freeze on, hold off, ..., C P U 40 percent" */
 {
     char b[16];
-    spk(d, max, ALGO_N[prm[P_ALGO] & 7u]);
-    sp_cat(d, max, vc.freeze ? " vocoder, freeze on" : " vocoder, freeze off");
+    sp_cat(d, max, "algorithm ");
+    spk(d, max, ALGO_N[algo_now()]);
+    sp_cat(d, max, vc.freeze ? ", freeze on" : ", freeze off");
     sp_cat(d, max, arp.hold ? ", hold on" : ", hold off");
     sp_cat(d, max, arp.on ? ", arpeggiator on" : ", arpeggiator off");
-    if (prm[P_INPUT])
+    if (prm[P_INPUT] && algo_now() < AL_RINGSINE)   /* (RINGSINE on: the synth's notes, whatever INPUT says) */
         sp_cat(d, max, ", carrier external");
     else {
         unum(b, syn.sounding);

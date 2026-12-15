@@ -280,12 +280,12 @@ static void algorithms(void)
     algo(0, 50, 0);
     block_run(VSIG_N);
     moog_rms = rms(out + 8192, VSIG_N - 8192);
-    for (a = 1; a < 8; a++) {
+    for (a = 1; a <= VA_RING; a++) {
         double r;
         algo(a, 50, 0);
         block_run(VSIG_N);
         r = 20 * log10(rms(out + 8192, VSIG_N - 8192) / moog_rms);
-        snprintf(what, sizeof what, "%s: level against MOOG's %+.1f dB", a < 6 ? NAME[a] : a == 6 ? "FFT128" : "FFT512", r);
+        snprintf(what, sizeof what, "%s: level against MOOG's %+.1f dB", ALGO_N[a], r);
         check(what, r > -1.5 && r < 1.5);   /* (VTRIM, VF_SCALE) */
     }
     /* freeze: the spectrum held (the voice gone, the output goes on), but not static (the dither) */
@@ -432,6 +432,48 @@ static void algorithms(void)
                  10 * log10(e / (r + 1e-30) + 1e-30));
         check(what, r > 0 && e < r * 1e-6);
     }
+    /* RING (1.3): carrier x voice: a 300 Hz carrier and a 1 kHz voice give 700 and 1300 Hz, neither of their own */
+    {
+        double sum, dif, c0, m0;
+        for (i = 0; i < 16384; i++) {
+            car[i] = 0.5f * (float)sin(2 * M_PI * 300.0 * i / 44100.0);
+            mod[i] = 0.5f * (float)sin(2 * M_PI * 1000.0 * i / 44100.0);
+        }
+        algo(VA_RING, 50, 0);
+        block_run(16384);
+        sum = tone_level(out + 8192, 8192, 1300.0), dif = tone_level(out + 8192, 8192, 700.0);
+        c0 = tone_level(out + 8192, 8192, 300.0), m0 = tone_level(out + 8192, 8192, 1000.0);
+        check("RING: 300 Hz x 1 kHz = 700 and 1300 Hz (neither input left)", sum > 100 * (c0 + m0) && dif > 100 * (c0 + m0));
+    }
+    /* FREEZE on the voice (RING .. COMB): the voice's last 46 ms looped, the seam crossfaded */
+    {
+        float m2[CTL];
+        double before = 0, after = 0, jump = 0;
+        memset(&vh, 0, sizeof vh);
+        for (i = 0; i < 8192; i += CTL) {        /* a 220 Hz voice */
+            uint32_t j;
+            for (j = 0; j < CTL; j++)
+                m2[j] = 0.5f * (float)sin(2 * M_PI * 220.0 * (i + j) / 44100.0);
+            vc_hold(m2, CTL, 0);
+            for (j = 0; j < CTL; j++)
+                before += m2[j] * m2[j];
+        }
+        for (i = 0; i < 16384; i += CTL) {       /* frozen, the voice gone: the loop plays */
+            uint32_t j;
+            for (j = 0; j < CTL; j++)
+                m2[j] = 0.0f;
+            vc_hold(m2, CTL, 1);
+            for (j = 0; j < CTL; j++) {
+                after += m2[j] * m2[j];
+                if (i + j)
+                    jump = fabs(m2[j] - out[0]) > jump ? fabs(m2[j] - out[0]) : jump;
+                out[0] = m2[j];
+            }
+        }
+        check("FREEZE on the voice: frozen, it loops on after the voice stops, no jump at the seam",
+              after / 16384 > 0.8 * before / 8192 && jump < 0.05);
+        memset(&vh, 0, sizeof vh);
+    }
     /* an algorithm change starts from silence: no state of the last one carried over */
     {
         algo(5, 50, 0);
@@ -439,6 +481,243 @@ static void algorithms(void)
         prm[P_ALGO] = 7;
         vc_process(car, mod, out, outr, CTL);
         check("a change of algorithm: from silence (no state carried over)", vc.algo == 7 && vc.b[3].held == 0.0f);
+    }
+    prm[P_ALGO] = 0;
+}
+
+/* ------------------------------------------------------------ LPC and PSOLA (1.3, resyn.c) --- */
+static float big_m[88200], big_o[88200], big_r[88200];
+
+static double est_pitch(const float *x, uint32_t n)   /* the strongest periodicity, 60 .. 800 Hz (normalised
+                                                       * autocorrelation, parabolic) */
+{
+    double best = -1, r[800], bt = 0;
+    uint32_t lag, i;
+    for (lag = 50; lag < 740; lag++) {
+        double a = 0, e0 = 0, e1 = 0;
+        for (i = 0; i + lag < n; i++)
+            a += x[i] * x[i + lag], e0 += x[i] * x[i], e1 += x[i + lag] * x[i + lag];
+        r[lag] = a / sqrt(e0 * e1 + 1e-30);
+    }
+    for (lag = 56; lag < 735; lag++)             /* the first strong peak (an octave error would be its double) */
+        if (r[lag] > 0.8 && r[lag] >= r[lag - 1] && r[lag] >= r[lag + 1]) {
+            best = r[lag];
+            bt = lag + 0.5 * (r[lag - 1] - r[lag + 1]) / (r[lag - 1] - 2 * r[lag] + r[lag + 1]);
+            break;
+        }
+    return best < 0 ? 0 : 44100.0 / bt;
+}
+
+static void notes_on(const uint8_t *nt, uint32_t k)   /* synth.c's voices as the keys would leave them, sustaining */
+{
+    uint32_t i;
+    memset(syn.v, 0, sizeof syn.v);
+    for (i = 0; i < k; i++) {
+        syn.v[i].note = nt[i];
+        syn.v[i].stage = VS_DEC;
+        syn.v[i].env = 1.0f;
+        syn.v[i].vel = 100;
+        syn.v[i].age = i + 1u;
+    }
+    syn.vib_now = 1.0f;
+    syn.vca_now = 1.0f;
+}
+
+static void resyn_run(uint32_t a, uint32_t n)    /* big_m through resyn_block into big_o */
+{
+    uint32_t i;
+    prm[P_ALGO] = (uint8_t)a;
+    for (i = 0; i + CTL <= n; i += CTL)
+        resyn_block(big_m + i, big_o + i, big_r + i, CTL);
+}
+
+static void saw_voice(double f, uint32_t n)
+{
+    uint32_t i;
+    double ph = 0;
+    for (i = 0; i < n; i++) {
+        ph += f / 44100.0;
+        if (ph >= 1)
+            ph -= 1;
+        big_m[i] = (float)(0.3 * (2 * ph - 1));
+    }
+}
+
+static void lpc_harmony(void)
+{
+    static const uint8_t C4[1] = {60}, C5[1] = {72}, G4[1] = {67}, CE[2] = {60, 64};
+    char what[160];
+    uint32_t i;
+    double f;
+    prm[P_LORD] = 16, prm[P_LUNV] = 30, prm[P_LGLIDE] = 0, prm[P_GAIN] = 50, prm[P_HGRID] = 0, prm[P_HGRAIN] = 33;
+    vc.freeze = 0;
+    /* the pitch tracker */
+    saw_voice(150.0, 22050);
+    notes_on(C4, 1);
+    resyn_run(AL_LPC, 22050);
+    snprintf(what, sizeof what, "pitch: a 150 Hz voice tracked (%.1f Hz), voiced", rs.f0);
+    check(what, fabs(rs.f0 - 150.0) < 3.0 && rs.voiced);
+    for (i = 0; i < 22050; i++) {
+        static uint32_t r = 99;
+        r = r * 1664525u + 1013904223u;
+        big_m[i] = (float)(int32_t)r * (0.3f / 2147483648.0f);
+    }
+    resyn_run(AL_LPC, 22050);
+    check("  a noise voice: unvoiced", !rs.voiced);
+    /* LPC: C4 untransposed, C5 an octave up; ORDER's coefficients on the bars */
+    saw_voice(150.0, 44100);
+    notes_on(C4, 1);
+    resyn_run(AL_LPC, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "LPC: C4 plays the voice's pitch (%.1f Hz of 150), ORDER 16 on the bars", f);
+    check(what, fabs(f - 150.0) < 4.0 && vc.pub_n == 16 && rms(big_o + 30000, 8192) > 1e-4);
+    notes_on(C5, 1);
+    resyn_run(AL_LPC, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "  C5: an octave up (%.1f Hz of 300)", f);
+    check(what, fabs(f - 300.0) < 8.0);
+    notes_on(C4, 0);
+    resyn_run(AL_LPC, 22050);
+    check("  no note: nothing", rms(big_o + 11025, 8192) == 0.0);
+    /* LPC keeps the formants: a 120 Hz pulse through a 700 Hz resonance, transposed an octave: still loudest near 700 */
+    {
+        double y1 = 0, y2 = 0, lo, hi;
+        for (i = 0; i < 44100; i++) {
+            double x = (i % 368) == 0 ? 1.0 : 0.0, y = x + 1.9398 * y1 - 0.9608 * y2;   /* (a resonator at 700 Hz) */
+            y2 = y1, y1 = y;
+            big_m[i] = (float)(0.05 * y);
+        }
+        notes_on(C5, 1);
+        resyn_run(AL_LPC, 44100);
+        lo = tone_level(big_o + 30000, 8192, 720.0), hi = tone_level(big_o + 30000, 8192, 2160.0);
+        snprintf(what, sizeof what, "  the formant kept: a 700 Hz resonance an octave up, 720 Hz %.0f dB over 2160 Hz",
+                 20 * log10(lo / (hi + 1e-12)));
+        check(what, lo > hi * 4.0);
+    }
+    /* FREEZE: the filter and pitch held, the voice gone */
+    saw_voice(150.0, 44100);
+    notes_on(C4, 1);
+    resyn_run(AL_LPC, 22050);
+    vc.freeze = 1;
+    for (i = 22050; i < 44100; i++)
+        big_m[i] = 0.0f;
+    for (i = 22050; i + CTL <= 44100; i += CTL)
+        resyn_block(big_m + i, big_o + i, big_r + i, CTL);
+    f = est_pitch(big_o + 35000, 8192);
+    snprintf(what, sizeof what, "  FREEZE: the voice gone, the held vowel goes on at its pitch (%.1f Hz)", f);
+    check(what, rms(big_o + 35000, 8192) > 0.3 * rms(big_o + 12000, 8192) && fabs(f - 150.0) < 4.0);
+    vc.freeze = 0;
+    /* PSOLA: G4 a fifth over C4; two notes, two pitches; the grid; no note, nothing */
+    saw_voice(200.0, 44100);
+    notes_on(G4, 1);
+    resyn_run(AL_PSOLA, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "PSOLA: G4 a fifth over a 200 Hz voice (%.1f Hz of 299.7)", f);
+    check(what, fabs(f - 299.7) < 6.0);
+    notes_on(CE, 2);
+    resyn_run(AL_PSOLA, 44100);
+    {
+        double a = tone_level(big_o + 30000, 8192, 200.0), b = tone_level(big_o + 30000, 8192, 252.0),
+               x = tone_level(big_o + 30000, 8192, 226.0);
+        check("  C4 and E4: the voice and a third over it, together", a > 4 * x && b > 4 * x);
+    }
+    saw_voice(205.0, 44100);                     /* between G#3 (207.65) and G3 (196) */
+    notes_on(C4, 1);
+    prm[P_HGRID] = 100;
+    resyn_run(AL_PSOLA, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "  GRID 100 %%: a 205 Hz voice pulled to G#3 (%.1f Hz of 207.65)", f);
+    check(what, fabs(f - 207.65) < 1.5);
+    prm[P_HGRID] = 0;
+    resyn_run(AL_PSOLA, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "  GRID 0: left at 205 (%.1f Hz)", f);
+    check(what, fabs(f - 205.0) < 1.5);
+    notes_on(C4, 0);
+    resyn_run(AL_PSOLA, 22050);
+    check("  no note: nothing", rms(big_o + 11025, 8192) == 0.0);
+    /* HARMONIZE (no pitch estimate: the gen~ Harmonizer's two taps, a note each) */
+    prm[P_ZWIN] = 80, prm[P_ZDELAY] = 0, prm[P_ZFB] = 0;
+    saw_voice(200.0, 44100);
+    notes_on(G4, 1);
+    resyn_reset();
+    resyn_run(AL_HARMONIZE, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "HARMONIZE: G4 a fifth over a 200 Hz voice by resampling (%.1f Hz of 299.7)", f);
+    check(what, fabs(f - 299.7) < 3.0);
+    notes_on(C4, 1);
+    resyn_reset();
+    resyn_run(AL_HARMONIZE, 44100);
+    f = est_pitch(big_o + 30000, 8192);
+    snprintf(what, sizeof what, "  C4: unison, one tap (%.1f Hz)", f);
+    check(what, fabs(f - 200.0) < 1.0 && rs.hz_ph[0] == 0.0f);
+    notes_on(CE, 2);
+    resyn_reset();
+    resyn_run(AL_HARMONIZE, 44100);
+    {
+        double a2 = tone_level(big_o + 30000, 8192, 200.0), b2 = tone_level(big_o + 30000, 8192, 252.0),
+               x2 = tone_level(big_o + 30000, 8192, 226.0);
+        check("  C4 and E4 together: the voice and a third over it", a2 > 4 * x2 && b2 > 4 * x2);
+    }
+    for (i = 0; i < 44100; i++)                  /* (no pitch to find: noise transposes as well) */
+        big_m[i] = (float)((i * 2654435761u >> 9) & 0xFFFF) * (0.3f / 65536.0f) - 0.15f;
+    notes_on(G4, 1);
+    prm[P_ZFB] = 95;
+    resyn_reset();
+    resyn_run(AL_HARMONIZE, 44100);
+    {
+        float m = 0;
+        for (i = 0; i < 44100; i++)
+            m = fabsf(big_o[i]) > m ? fabsf(big_o[i]) : m;
+        check("  FEEDBACK 0.95 on a noise voice: finite, bounded", m == m && m < 10.0f);
+    }
+    prm[P_ZFB] = 0;
+    saw_voice(200.0, 44100);
+    resyn_reset();
+    resyn_run(AL_HARMONIZE, 22050);
+    vc.freeze = 1;
+    for (i = 22050; i < 44100; i++)
+        big_m[i] = 0.0f;
+    for (i = 22050; i + CTL <= 44100; i += CTL)
+        resyn_block(big_m + i, big_o + i, big_r + i, CTL);
+    check("  FREEZE: the line held, the taps go on sweeping it", rms(big_o + 35000, 8192) > 0.3 * rms(big_o + 12000, 8192));
+    vc.freeze = 0;
+    notes_on(C4, 0);
+    resyn_run(AL_HARMONIZE, 22050);
+    check("  no note: nothing", rms(big_o + 11025, 8192) == 0.0);
+    /* levels against MOOG's on the author's voice (a C4 held, GAIN 0.5; ORDER 16; GRAIN 2 periods): +12 dB, the
+     * squared GAIN's x4 (the author: these three were "notably quieter" on the unit) */
+    {
+        uint32_t a;
+        double m;
+        for (i = 0; i < VSIG_N; i++)
+            car[i] = (float)vsig_carrier((int)i), mod[i] = (float)vsig_modulator((int)i);
+        algo(0, 50, 0);
+        block_run(VSIG_N);
+        m = rms(out + 8192, VSIG_N - 8192);
+        for (a = AL_LPC; a <= AL_HARMONIZE; a++) {
+            double r;
+            for (i = 0; i < VSIG_N; i++)
+                big_m[i] = mod[i];
+            notes_on(C4, 1);
+            resyn_reset();
+            prm[P_GAIN] = 50;                    /* (GAIN: the output's level here, squared: x4 at 0.5) */
+            resyn_run(a, VSIG_N);
+            r = 20 * log10(rms(big_o + 8192, VSIG_N - 8192) / m);
+            snprintf(what, sizeof what, "%s: level against MOOG's %+.1f dB (a C4 held)", ALGO_N[a], r);
+            check(what, r > 9.0 && r < 15.0);
+        }
+    }
+    /* their bars: the notes sounding, A0 .. C8 (resyn.c vc_pub_keys) */
+    notes_on(CE, 2);
+    resyn_run(AL_HARMONIZE, 22050);
+    vc_pub_keys();
+    {
+        uint32_t lit = 0;
+        for (i = 0; i < 88; i++)
+            lit += vc.pub_env[i] != 0;
+        check("bars: C4 and E4 held, two of 88 lit (keys 39 and 43)", vc.pub_n == 88 && lit == 2 &&
+              vc.pub_env[39] > 100 && vc.pub_env[43] > 100);
     }
     prm[P_ALGO] = 0;
 }
@@ -602,6 +881,7 @@ int main(void)
         check(what, finite && m < 1000.0f);
     }
     algorithms();
+    lpc_harmony();
     puts(failed ? "VOCODER TEST FAILED" : "vocoder test passed");
     return failed != 0;
 }

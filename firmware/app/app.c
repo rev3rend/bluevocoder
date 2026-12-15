@@ -20,7 +20,7 @@
 #define APP_NAME "BLUE VOCODER"
 #endif
 #ifndef APP_VERSION
-#define APP_VERSION "v1.2"       /* build.py --release X.Y */
+#define APP_VERSION "v1.3"       /* build.py --release X.Y */
 #endif
 #define APP_ID 0x46048AECu       /* this app's records in the store (store.c): every app its own (setup/new_project.py
                                   * drew it), so another firmware's data in the same flash reads as empty */
@@ -33,6 +33,7 @@
 #include "vocoder.c"
 #include "seq.c"
 #include "synth.c"
+#include "resyn.c"
 #include "fx.c"
 #include "sound.c"
 #include "data.c"

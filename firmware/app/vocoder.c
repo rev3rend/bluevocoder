@@ -4,6 +4,10 @@
  *   MOOG             R. Luke DuBois's gen~ design (below), as before 1.2 but for RES's reach: Q 3 .. 32.5 over
  *                    RES 0 .. 0.5 (gen's 15 .. 32.5 before), 32.5 .. 50 over 0.5 .. 1 as gen's; every bank the same
  *                    (the author, 2026-12-12); gen's export within float rounding (-80 dB) at and above RES 0.5
+ *   RING RINGSINE    (1.3) the carrier (the synth; RINGSINE: its voices' sines, synth.c) times the voice, sample by
+ *                    sample; mono
+ *   COMB             (1.3) the carrier is the synth's combs on the voice (synth.c: a comb a note, RES its feedback):
+ *                    through, mono. These three: FREEZE holds the voice (vc_hold: its last 46 ms, looped)
  *   (all)            VOCODER 2's ATTACK / RELEASE (1.2) set the followers' slide, 0.5 .. 500 ms / 5 ms .. 5 s; at
  *                    their defaults MOOG's 2 / 20 ms exactly (the same constants). The FFTs:
  *                    the voice's magnitudes slew bin by bin at those rates, frame to frame
@@ -88,7 +92,12 @@ typedef struct {
     float env, held;             /* the follower, and what the latch holds (= env unless frozen) */
 } vband_t;
 
-enum { VA_MOOG, VA_ROLAND, VA_KORG, VA_PAIA, VA_EMS, VA_BARK, VA_FFT128, VA_FFT512, NALGO };   /* prm[P_ALGO] */
+enum { VA_MOOG, VA_ROLAND, VA_KORG, VA_PAIA, VA_EMS, VA_BARK, VA_FFT128, VA_FFT512, VA_RING, VA_RINGSINE, VA_COMB,
+       VA_LPC, VA_PSOLA, VA_HARMONIZE, NALGO };              /* prm[P_ALGO] (params.c AL_*, ALGO_MAX the last offered) */
+#define VRING_TRIM 0.114f         /* RING / RINGSINE: carrier x voice, to MOOG's level (tests/vocoder_test.c) */
+#define VCOMB_TRIM 0.0098f       /* COMB: the combs (synth.c) keep the voice's level on average: the vocoder's GAIN
+                                  * (x25.5 at 0.5) taken back out, MAKEUP's x2, and 6 dB down (a harmonic voice: ~+11 dB
+                                  * over MOOG at RES 0.5, ~-11 at 1.0 where the peaks are narrow: app_test) */
 #define VF_NMAX 512u
 #define VF_DITHER 0.05f          /* the modulator's magnitudes x (1 +- this), each frame: a frozen spectrum moves */
 /* the levels against MOOG's at RES 0.5 on the author's test signals (tests/vocoder_test.c measures them): the banks
@@ -562,6 +571,43 @@ static FM1_FPU __attribute__((noinline)) void vc_fft(const float *c, const float
     vc.pub_n = (uint8_t)(nlog == 7u ? 64u : VPUB);
 }
 
+/* ------------------------------------------------------------ FREEZE on the voice (RING RINGSINE COMB) --- */
+/* The voice's last VH_LEN samples always kept; frozen, those are played over and over, the loop's last VH_X samples
+ * crossfading into its first (no click at the seam). Unfrozen again: the live voice at once */
+#define VH_LEN 2048u
+#define VH_X 256u
+static float vh_ring[VH_LEN] __attribute__((section(".pool")));
+static float vh_seg[VH_LEN] __attribute__((section(".pool")));
+static struct {
+    uint32_t w, p;
+    uint8_t on;
+} vh;
+
+static FM1_FPU __attribute__((noinline)) void vc_hold(float *m, uint32_t n, int frozen)
+{
+    uint32_t i;
+    if (frozen && !vh.on) {                      /* the moment it freezes: the last VH_LEN samples, oldest first */
+        for (i = 0; i < VH_LEN; i++)
+            vh_seg[i] = vh_ring[(vh.w + i) & (VH_LEN - 1u)];
+        vh.p = 0;
+    }
+    vh.on = (uint8_t)(frozen != 0);
+    for (i = 0; i < n; i++) {
+        if (!frozen) {
+            vh_ring[vh.w] = m[i];
+            vh.w = (vh.w + 1u) & (VH_LEN - 1u);
+            continue;
+        }
+        if (vh.p >= VH_LEN - VH_X) {             /* the seam: the end fades into the start */
+            float a = (float)(vh.p - (VH_LEN - VH_X)) * (1.0f / (float)VH_X);
+            m[i] = vh_seg[vh.p] * (1.0f - a) + vh_seg[vh.p - (VH_LEN - VH_X)] * a;
+        } else
+            m[i] = vh_seg[vh.p];
+        if (++vh.p == VH_LEN)
+            vh.p = VH_X;                         /* (the first VH_X were just played in the fade) */
+    }
+}
+
 /* ------------------------------------------------------------ the block --- */
 /* n frames (n <= CTL): carrier and modulator in (float, about -1 .. 1), the vocoder's output out (left, right) */
 static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const float *mod, float *out_l, float *out_r,
@@ -570,7 +616,7 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
     float c[CTL], q, gain, noise, qt, far, comp, up = VC_UP, dn = VC_DOWN;
     int32_t sh = 0;
     int csil;
-    uint32_t sp, algo = prm[P_ALGO] < NALGO ? prm[P_ALGO] : 0u, res;
+    uint32_t sp, algo = algo_now(), res;
     uint32_t i;
     int frozen = vc.freeze != 0;
     if (algo != vc.algo) {                       /* another algorithm: from silence (its states are not this one's) */
@@ -587,7 +633,7 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
         uint32_t rr = prm[P_RES] > 100u ? 100u : prm[P_RES];   /* Q 3 .. 32.5 over 0 .. 0.5, 32.5 .. 50 over .. 1 */
         qt = rr <= 50u ? 3.0f + 0.59f * (float)rr : 15.0f + 0.35f * (float)rr;   /* (1.2: 15 .. 50 before) */
         gain = 1.0f + 0.49f * (float)prm[P_GAIN];
-        noise = 0.01f * (float)prm[P_NOISE];
+        noise = algo == VA_COMB ? 0.0f : 0.01f * (float)prm[P_NOISE];   /* (COMB: into the combs, synth.c) */
         sp = prm[P_SPREAD];
         res = prm[P_RES];
         sh = shift_now();
@@ -620,7 +666,14 @@ static FM1_FPU __attribute__((noinline)) void vc_process(const float *car, const
     for (i = 0; i < n && c[i] == 0.0f; i++)       /* the carrier silent this block (no notes): the banks skip it */
         ;
     csil = i == n;
-    if (algo >= VA_FFT128) {                     /* RES is SMOOTH: 1500 Hz x res^3 wide, as a pole across the bins */
+    if (algo >= VA_RING) {                       /* the newer ones: the carrier (synth.c's work) with the voice */
+        float t = algo == VA_COMB ? VCOMB_TRIM : VRING_TRIM;
+        for (i = 0; i < n; i++)
+            out_l[i] = out_r[i] = (algo == VA_COMB ? c[i] : c[i] * mod[i]) * t;
+        vc.pub_n = 0;
+        return;
+    }
+    if (algo == VA_FFT128 || algo == VA_FFT512) {   /* RES is SMOOTH: 1500 Hz x res^3 wide, as a pole across the bins */
         uint32_t nlog = algo == VA_FFT128 ? 7u : 9u;
         float r = 0.01f * (float)(res > 100u ? 100u : res);
         float bins = 1500.0f * r * r * r * (float)(1u << nlog) * (1.0f / VC_FS);   /* the width in bins */
