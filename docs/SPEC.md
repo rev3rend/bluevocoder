@@ -16,16 +16,17 @@ assumes a design) comes after v0.1 has run on hardware.
 
 One device named **"Blue Vocoder FM-1"** (the USB product string: what macOS calls the audio and MIDI devices; it
 keeps "FM-1" because the installers only probe MIDI ports whose name matches `fm-1|felucca|...`), VID 1209 PID 0001,
-bcdDevice 3.58:
+bcdDevice 3.D8 (3.58 until 1.4: + 0.80 for the 4-channel input, so a host does not reuse a cached layout):
 
 | Interface | What | Endpoint |
 | --- | --- | --- |
 | 0 | audio control: input terminal 1 (line) → output terminal 2 (USB streaming); input terminal 3 (USB streaming) → output terminal 4 (speaker) | — |
 | 1 | MIDI streaming (as the kit: notes in, the update path's SysEx) | 0x01 OUT, 0x81 IN, bulk |
-| 2 | audio streaming **to the host** (the FM-1 as a microphone), alt 1 | 0x84 IN, isochronous asynchronous, 184 B |
+| 2 | audio streaming **to the host** (the FM-1 as a microphone), alt 1 | 0x84 IN, isochronous asynchronous, 368 B (184 until 1.4) |
 | 3 | audio streaming **from the host** (the FM-1 as a speaker), alt 1 | 0x04 OUT, isochronous adaptive, 184 B |
 
-- Both streams: 16-bit stereo PCM at 44.1 kHz only.
+- Both streams: 16-bit PCM at 44.1 kHz only. To the host 4 channels (1.4; stereo before): 1–2 the sound, 3–4 the
+  screen (SCREEN OUT, below); from the host stereo.
 - To the host: Felucca's proven path (`FELUCCA_UAC`, 48 kHz off). Async: each 1 ms packet carries 44 or 45 frames,
   ±1 when its ring drifts, so the host follows the FM-1's clock.
 - From the host: new in this firmware (`FELUCCA_UAC_OUT`, `firmware/src/usb.c`), on EP4's receive side
@@ -222,7 +223,7 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | ARP | MODE | RATE | OCTAVES | GATE |
 | REVERB | MIX | SIZE | DAMP | — |
 | MIX | SYNTH (dry) | VOCODER | VOICE (dry modulator) | — |
-| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | USB: COMPUTER / MIC | — |
+| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | USB: COMPUTER / MIC | SCREEN OUT: OFF / ON (1.4) |
 
 SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
 second press to GLOBAL, ARP held to ARP.
@@ -377,6 +378,22 @@ delay with two taps and a crossfading window function", after their gen~ Harmoni
     nearest semitone of A 440 by GRID); unvoiced: a 10 ms period, no grid; 4 grains a note; their overlap normalised.
     FREEZE holds the mark. Tested: a fifth over 200 Hz at 299.8, two notes at once, GRID 100 % taking 205 Hz to 207.6.
   - Levels: both trimmed to MOOG's, a C4 held.
+
+## Screen out (1.4, 2026-12-17)
+
+GLOBAL KNOB 4, **SCREEN OUT** (off by default, kept by SAVE): a copy of the screen at 6 frames a second on USB input
+channels 3–4 (`firmware/src/scrout.c`, [docs/SCREEN_STREAM.md](SCREEN_STREAM.md); the palette the theme's 16 colours),
+as in Solinaesque, Looching 2026, Percolator and Wavegrains. In Max, [fm1screen](https://github.com/rev3rend/fm1screen)'s
+`fm1.screen~` shows it. Never to a speaker: it is full-scale data. Off: zeros. Rows are read as they are sent, so a
+thing that moves during a frame's 1/6 s leans.
+
+- **Only with USB: COMPUTER.** Turning USB to MIC turns SCREEN OUT off (there is no computer on the port); KNOB 4
+  stays OFF while on MIC and says `SCREEN OUT: USB COMPUTER ONLY`. Back on COMPUTER it stays off until turned on.
+- Channels 1–2 are what they were (the output to the host, OUTPUT INTERNAL: silence). The descriptors change only
+  in the channel counts, EP 0x84's size (368 B) and bcdDevice; the output stream and the safe mode as before.
+- Tested (`tests/app_test.c` screen_out, `tests/usb_desc_test.c` at 4 and 2 channels, `tools/scrout_decode.py`): the
+  stream's channels 1–2 against the codec frame for frame, the screen decoded exactly from a capture, the MIC rule,
+  SAVE and an older record.
 
 ## v1.3 (2026-12-15)
 

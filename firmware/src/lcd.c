@@ -11,6 +11,16 @@
 #define LCD_BAUD 4u                /* lsb/(BAUD+1): 4 = 12 MHz */
 #endif
 
+#if FELUCCA_SCROUT
+static void so_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c);   /* scrout.c: the screen's copy */
+static void so_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px);
+#define LCD_COPY_FILL(x, y, w, h, c) so_fill(x, y, w, h, c)
+#define LCD_COPY_BLIT(x, y, w, h, px) so_blit(x, y, w, h, px)
+#else
+#define LCD_COPY_FILL(x, y, w, h, c) ((void)0)
+#define LCD_COPY_BLIT(x, y, w, h, px) ((void)0)
+#endif
+
 static uint8_t lcd_small[64];
 static uint8_t lcd_busy;           /* a lcd_data DMA may still run; CS is low */
 
@@ -75,6 +85,7 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
         w = 240u - x;
     if (y + h > 240u)
         h = 240u - y;
+    LCD_COPY_FILL(x, y, w, h, c);
     lcd_sync();
     k = 240u / w * w;                       /* whole rows per transfer (narrow fills: one DMA) */
     for (i = 0; i < k; i++)
@@ -91,6 +102,7 @@ static void lcd_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint1
 {
     if (!w || !h)
         return;
+    LCD_COPY_BLIT(x, y, w, h, px);
     lcd_window(x, y, x + w - 1u, y + h - 1u);
     lcd_data(px, w * h * 2u);
 }

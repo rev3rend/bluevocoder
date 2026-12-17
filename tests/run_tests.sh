@@ -47,8 +47,10 @@ run "TRS MIDI parser, USB SysEx frames" "$OUT/midi_uart_test"
 
 $CC -DT_CDC=0 -DT_UAC=0 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=1 -o "$OUT/usb_desc_test" tests/usb_desc_test.c
 run "USB descriptors: MIDI only (no console, no audio input)" "$OUT/usb_desc_test"
-$CC -DT_CDC=0 -DT_UAC=1 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=0 -DT_ASF=1 -DT_OUT=1 -o "$OUT/usb_desc_out_test" tests/usb_desc_test.c
-run "USB descriptors: this build (Blue Vocoder: audio to and from the host, MIDI; and audio off)" "$OUT/usb_desc_out_test"
+$CC -DT_CDC=0 -DT_UAC=1 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=0 -DT_ASF=1 -DT_OUT=1 -DT_CH=4 -o "$OUT/usb_desc_out_test" tests/usb_desc_test.c
+run "USB descriptors: this build (Blue Vocoder: 4 channels to the host, 2 from it, MIDI; and audio off)" "$OUT/usb_desc_out_test"
+$CC -DT_CDC=0 -DT_UAC=1 -DT_LAYOUT=0 -DT_ON=1 -DT_48K=0 -DT_ASF=1 -DT_OUT=1 -DT_CH=2 -o "$OUT/usb_desc_out2_test" tests/usb_desc_test.c
+run "USB descriptors: the same with a stereo input (1.3's bytes)" "$OUT/usb_desc_out2_test"
 
 # shellcheck disable=SC2086
 $CC -std=gnu11 -O1 -fsanitize=address,undefined -o "$OUT/usb_host_test" tests/usb_host_test.c
@@ -77,6 +79,13 @@ run "ISR budget: target cost of the audio and scan ISRs (pi32v2 disassembly)" py
 # shellcheck disable=SC2086
 $CC $APP_FLAGS -o "$OUT/app_test" tests/app_test.c -lm
 run "app: the USB input, the synth, the vocoder in the app, the screen, HOME (build/shots/)" "$OUT/app_test"
+scrout_ref() {                           # the reference decoder on the app test's capture: two whole frames or more
+    r=$(python3 tools/scrout_decode.py build/screen_stream.wav "$OUT/screen") || return 1
+    echo "$r"
+    echo "$r" | grep -Eq "^channel 3: [2-9][0-9]* blocks, 0 failed" && echo "$r" | grep -Eq "^channel 4: [2-9][0-9]* blocks, 0 failed" &&
+        echo "$r" | grep -Eq "^[2-9][0-9]* whole frames"
+}
+run "screen stream: the reference decoder (tools/scrout_decode.py) reads the app test's capture" scrout_ref
 # shellcheck disable=SC2086
 $CC $APP_FLAGS -o "$OUT/vocoder_test" tests/vocoder_test.c -lm
 run "vocoder: the author's gen~ export's output (tests/vocoder_ref.h), the freeze, silence, noise, limits" "$OUT/vocoder_test"

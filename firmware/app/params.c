@@ -33,6 +33,8 @@ enum {
                                                   * (0 .. 0.95) on VOCODER KNOB 1, 3, 4 */
     P_HGRID, P_HGRAIN,                           /* PSOLA (1.3): GRID (the pitch grid's strength), GRAIN (its size, in
                                                   * periods) on VOCODER KNOB 1, 3 */
+    P_SCROUT,                                    /* GLOBAL KNOB 4 (1.4): the screen on USB channels 3-4; only with USB
+                                                  * COMPUTER (MIC turns it off: ui.c) */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH, F_SLEW, F_SHIFT, F_INT,
@@ -105,6 +107,7 @@ static const prm_t PRM[NPRM] = {
     [P_ZWIN] = {"WINDOW", 10, 200, 80, F_MSI, 0}, [P_ZDELAY] = {"DELAY", 0, 150, 0, F_MSI, 0},
     [P_ZFB] = {"FEEDBACK", 0, 95, 0, F_N01, 0},
     [P_HGRID] = {"GRID", 0, 100, 0, F_PCT, 0},   [P_HGRAIN] = {"GRAIN", 0, 100, 33, F_GRAIN, 0},   /* 1 + 3 x: 1 .. 4 periods */
+    [P_SCROUT] = {"SCREEN OUT", 0, 1, 0, F_ENUM, ONOFF_N},
 };
 
 /* MIDI CC for each parameter (0: none), in and out: 0..127 onto the parameter's range (prm_from_cc / prm_to_cc).
@@ -195,7 +198,7 @@ static const uint8_t PAGE_KNOB[NPAGES][4] = {
     {P_CUT, P_KEYT, P_FENV, P_FLFO},      {P_ATK, P_DEC, P_SUS, P_REL},    {P_LRATE, P_LSHAPE, P_VIB, P_VCA},
     {P_LSYNC, NONE, NONE, NONE},
     {P_ARPMODE, P_ARPRATE, P_ARPOCT, P_ARPGATE}, {P_RVMIX, P_RVSIZE, P_RVDAMP, NONE}, {P_LSYN, P_LVOC, P_LMOD, NONE},
-    {P_INPUT, P_OUT, P_USBM, NONE},       {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
+    {P_INPUT, P_OUT, P_USBM, P_SCROUT},   {P_MCHAN, P_CLKSRC, P_CLKOUT, P_MIDIOUT}};
 
 /* a page's knob k: VOCODER's follow the algorithm (LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN) */
 static uint32_t page_knob(uint32_t p, uint32_t k)

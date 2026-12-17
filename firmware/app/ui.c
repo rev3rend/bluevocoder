@@ -757,6 +757,12 @@ static void ui_frame(void)
     ui.frames++;
     ui_master();
     ui_knobs();
+    if (prm[P_USBM] && prm[P_SCROUT]) {          /* SCREEN OUT only with USB COMPUTER: MIC turns it off (the port is
+                                                  * the microphone's host then, no computer to send it to) */
+        prm[P_SCROUT] = 0;
+        msg("SCREEN OUT: USB COMPUTER ONLY", 0);
+    }
+    so_set_on(prm[P_SCROUT]);                    /* GLOBAL's SCREEN OUT: the screen on USB channels 3-4 */
     ui_buttons();
     mic_frame();                                 /* (after the knobs: USB's news follows the knob's own message) */
     ui_meters();

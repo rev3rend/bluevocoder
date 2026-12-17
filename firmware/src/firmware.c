@@ -26,6 +26,8 @@
 #define FELUCCA_UAC_48K 0
 #define FELUCCA_UAC_OUT 1
 #define FELUCCA_UAC_HOST 1       /* GLOBAL > USB MIC: the port as the host of a USB microphone (usb_host.c) */
+#define FELUCCA_UAC_CH 4         /* the input's 4 channels: 1-2 the sound (L R), 3-4 the screen (scrout.c) */
+#define FELUCCA_SCROUT 1         /* the screen as audio on channels 3-4 (scrout.c, docs/SCREEN_STREAM.md) */
 #ifndef FELUCCA_ID
 #define FELUCCA_ID "FM-1_900"    /* package identity (build.py: the .fwsc marker string); the installers check it */
 #endif
@@ -61,6 +63,9 @@
 
 /* ------------------------------------------------- audio, flash, update --- */
 #include "../app/app.h"
+#if FELUCCA_SCROUT
+#include "scrout.c"              /* (after gfx.c: the palette; after app.h: app_redraw) */
+#endif
 #include "audio.c"
 #if FELUCCA_FLASH
 #include "fm1_flash.h"

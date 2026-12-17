@@ -6,8 +6,8 @@ DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS inst
 spectral ones) and six more ways to play the voice (ring modulation, combs, LPC, two harmonizers), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
 screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.3
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.3)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.4
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.4)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
@@ -16,7 +16,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.3.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.4.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does
@@ -24,6 +24,9 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.3.fwsc` (needs `
 - **USB audio both ways:** the FM-1 shows up as a class-compliant audio device, "Blue Vocoder FM-1", 16-bit stereo
   at 44.1 kHz. Channel 1 (left) is the voice (the modulator); what the FM-1 plays goes to its speaker and headphones
   and back to the computer, as you route it.
+- **The screen over USB (new in 1.4):** GLOBAL > **SCREEN OUT** sends the FM-1's screen on USB input channels 3–4
+  (the input now has 4 channels: the sound stays on 1–2), for [fm1screen](https://github.com/rev3rend/fm1screen)'s
+  `fm1.screen~` in Max (docs/SCREEN_STREAM.md). Only with USB: COMPUTER; never send channels 3–4 to speakers.
 - **Or a USB microphone, no computer (new in 1.1):** GLOBAL > **USB: MIC** turns the FM-1's USB-C port into the host
   of a class-compliant USB microphone (USB Audio 1, 16-bit, mono or stereo, 44.1 or 48 kHz), plugged in directly or
   through one hub. See [A USB microphone](#a-usb-microphone).
@@ -77,7 +80,7 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.3.fwsc` (needs `
 | Control | |
 | --- | --- |
 | Keys, OCT− / OCT+ | the synth (6 voices), three octaves either way |
-| SELECT | the pages: VOCODER, VOCODER 2, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (INPUT, OUTPUT, USB), MIDI |
+| SELECT | the pages: VOCODER, VOCODER 2, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (INPUT, OUTPUT, USB, SCREEN OUT), MIDI |
 | KNOB 1–4 | the page's four controls (VOCODER: RES / SMOOTH / FEEDBACK, GAIN, NOISE, SHIFT; on LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN; HARMONIZE: WINDOW, GAIN, DELAY, FEEDBACK; VOCODER 2: ATTACK, RELEASE, SPREAD) |
 | ALGORITHM | MOOG, ROLAND, KORG, PAIA, EMS, BARK, FFT128, FFT512, RING, RINGSINE, COMB, LPC, PSOLA, HARMONIZE (VOCODER's top row shows it) |
 | HOME | VOCODER; on it, VOCODER 2 (held in the first 3 s after power-on: USB MIDI only, a way to the update path) |

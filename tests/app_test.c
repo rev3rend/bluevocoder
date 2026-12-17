@@ -1583,6 +1583,239 @@ static void ring_comb(void)
     prm[P_RES] = 50;
 }
 
+/* ---------------------------------------------------------------- USB audio --- */
+/* the USB audio input (usb.c, Felucca's) fed by the app (sound.c snd_usb_tap): a simulated host takes a packet a ms
+ * (44 / 45 frames, +-1 to hold the ring) while the renders run in halves, as audio.c and TIMER5 do on the unit */
+#define UH_MAX (2u * 44100u)
+static uint32_t uh_got[UH_MAX];                          /* the frames the host received (L | R << 16) */
+static uint32_t uh_34[UH_MAX];                           /* ... their channels 3 | 4 << 16 */
+static uint32_t uh_n;
+static int32_t uh_out[2u * UH_MAX];                     /* what the codec got, in the same time */
+static uint32_t uh_out_n;
+static void usb_run(uint32_t halves)
+{
+    static uint64_t rendered, taken_ms;
+    uint32_t h, k;
+    for (h = 0; h < halves; h++) {
+        uac_render_start();
+        host_render(uh_out + 2u * uh_out_n, HALF_FRAMES);
+        uh_out_n += HALF_FRAMES;
+        rendered += HALF_FRAMES;
+        while (taken_ms < rendered * 1000u / 44100u) {  /* the host's 1 ms frames in that time */
+            uint32_t d[64 * UA_W], n = uac_packet(d);
+            for (k = 0; k < n && uh_n < UH_MAX; k++) {
+                uh_got[uh_n] = d[k * UA_W];
+                uh_34[uh_n++] = UA_W > 1u ? d[k * UA_W + 1u] : 0u;
+            }
+            taken_ms++;
+        }
+    }
+}
+static void uh_start(void)                              /* a host selects alt 1 and reads */
+{
+    usb.up = 1;
+    usb.config = 1;
+    uac_stream(1);
+    uac.flowing = 1;
+    uh_n = uh_out_n = 0;
+}
+static int16_t uh_l(uint32_t i) { return (int16_t)(uh_got[i] & 0xFFFFu); }
+static int16_t uh_r(uint32_t i) { return (int16_t)(uh_got[i] >> 16); }
+static int32_t uh_peak(uint32_t from)                   /* the stream's left peak from frame from on */
+{
+    int32_t pk = 0;
+    uint32_t i;
+    for (i = from; i < uh_n; i++)
+        if (abs(uh_l(i)) > pk)
+            pk = abs(uh_l(i));
+    return pk;
+}
+static void master(uint32_t v)                          /* the MASTER pot, read and settled */
+{
+    host_adc[FM1_ADC_MASTER] = v;
+    frames(400);
+}
+
+/* a decoder as a computer's would be (docs/SCREEN_STREAM.md), from the host's words alone: find a block's sync, check
+ * the header and the Fletcher-32 (plain mod 65535 here, not the firmware's folds), draw its half from the palette */
+static uint16_t dec_img[240 * 240];
+static uint16_t dec_w[2][UH_MAX];
+static int dec_half(const uint16_t *w, uint32_t n, uint32_t from, uint32_t want_half, uint32_t *frame, uint32_t *at)
+{
+    uint32_t p, i;
+    for (p = from; p + SO_BLOCK <= n; p++) {
+        uint32_t s1 = 0, s2 = 0;
+        if (w[p] != 0x464Du || w[p + 1] != 0x3120u || w[p + 2] != 0x5343u || w[p + 3] != 0x524Eu)
+            continue;
+        if (w[p + 4] != (1u << 8 | want_half) || w[p + 6] != 120u * want_half || w[p + 7] != 120u)
+            continue;
+        for (i = 4; i < 7224u; i++) {
+            s1 = (s1 + w[p + i]) % 65535u;
+            s2 = (s2 + s1) % 65535u;
+        }
+        if (w[p + 7224] != s1 || w[p + 7225] != s2)
+            continue;
+        for (i = 0; i < 7200u; i++) {
+            uint32_t word = w[p + 24 + i], k;
+            for (k = 0; k < 4u; k++)
+                dec_img[(120u * want_half + i / 60u) * 240u + (i % 60u) * 4u + k] = w[p + 8 + ((word >> (12 - 4 * k)) & 15u)];
+        }
+        *frame = w[p + 5];
+        *at = p;
+        return 1;
+    }
+    return 0;
+}
+
+static void screen_stream(void)
+{
+    uint32_t i, f0 = 0, f1 = 0, a0 = 0, a1 = 0, f0b = 0, a0b = 0, same = 0, tok = 0, ok0, ok1;
+    uint16_t pal[16];
+    int all_pal = 1;
+    prm[P_SCROUT] = 1;                                 /* GLOBAL's SCREEN OUT (off by default) */
+    frames(4);                                          /* the page drawn into the copy */
+    uh_n = uh_out_n = 0;
+    usb_run(200);                                       /* 25 600 frames: three blocks and more (the stream already runs) */
+    for (i = 0; i < uh_n; i++) {
+        dec_w[0][i] = (uint16_t)(uh_34[i] & 0xFFFFu);
+        dec_w[1][i] = (uint16_t)(uh_34[i] >> 16);
+    }
+    {   /* the capture as a 4-channel WAV, for tools/scrout_decode.py (run_tests.sh decodes it) */
+        FILE *f = fopen("build/screen_stream.wav", "wb");
+        uint32_t bytes = uh_n * 8u, v;
+        if (f) {
+            fwrite("RIFF", 1, 4, f);
+            v = 36u + bytes; fwrite(&v, 4, 1, f);
+            fwrite("WAVEfmt ", 1, 8, f);
+            v = 16; fwrite(&v, 4, 1, f);
+            v = 1u | 4u << 16; fwrite(&v, 4, 1, f);                 /* PCM, 4 channels */
+            v = 44100; fwrite(&v, 4, 1, f);
+            v = 44100u * 8u; fwrite(&v, 4, 1, f);
+            v = 8u | 16u << 16; fwrite(&v, 4, 1, f);                /* block 8 bytes, 16-bit */
+            fwrite("data", 1, 4, f);
+            fwrite(&bytes, 4, 1, f);
+            for (i = 0; i < uh_n; i++) {
+                fwrite(&uh_got[i], 4, 1, f);
+                fwrite(&uh_34[i], 4, 1, f);
+            }
+            fclose(f);
+        }
+    }
+    ok0 = (uint32_t)dec_half(dec_w[0], uh_n, 0, 0, &f0, &a0);
+    ok1 = (uint32_t)dec_half(dec_w[1], uh_n, 0, 1, &f1, &a1);
+    check("screen stream: both halves found by sync, header and checksum", ok0 && ok1);
+    check("screen stream: a frame's halves side by side (same sample, frame)", a0 == a1 && f0 == f1);
+    check("screen stream: the next block 7350 samples on, frame + 1",
+          dec_half(dec_w[0], uh_n, a0 + 1u, 0, &f0b, &a0b) && a0b == a0 + 7350u && f0b == ((f0 + 1u) & 0xFFFFu));
+    for (i = 0; i < 16u; i++)
+        pal[i] = so_token(i);
+    for (i = 0; i < 240u * 240u; i++) {
+        uint32_t k, in_pal = 0, dec_in = 0;
+        for (k = 0; k < 16u; k++) {
+            in_pal |= host_fb[i] == pal[k];
+            dec_in |= dec_img[i] == pal[k];
+        }
+        all_pal &= dec_in;
+        if (in_pal) {
+            tok++;
+            same += dec_img[i] == host_fb[i];
+        }
+    }
+    printf("   (screen: %u of 57600 pixels are palette colours, %u decoded exactly)\n", tok, same);
+    check("screen stream: every palette-coloured pixel decodes exactly", tok > 40000u && same == tok);
+    check("screen stream: every decoded pixel a palette colour (blends: nearest)", all_pal);
+    host_png("build/shots/screen_stream_panel.png");
+    memcpy(host_fb, dec_img, sizeof host_fb);
+    host_png("build/shots/screen_stream_decoded.png");
+    app_redraw = 1;                                     /* (the panel again) */
+    frames(2);
+    dec_w[0][a0 + 3000u] ^= 0x0100u;                    /* one pixel changed in transit: the checksum says so */
+    check("screen stream: one damaged word fails the checksum", !dec_half(dec_w[0], a0 + 7350u, a0, 0, &f0b, &a0b));
+    for (i = 0; i < 16u && dec_w[1][a1 + 8u + i] == so_token(i); i++)
+        ;
+    check("screen stream: the palette sent: the theme's 16 tokens, in order", i == 16u && so_token(0) == T_BG);
+    prm[P_SCROUT] = 0;
+    frames(1);
+    uh_n = uh_out_n = 0;
+    usb_run(20);
+    for (i = 1024u; i < uh_n && !uh_34[i]; i++)      /* (after what the ring held at the switch, ~3 ms) */
+        ;
+    check("screen stream off: channels 3-4 send 0", i == uh_n && uh_n > 2000u);
+    prm[P_SCROUT] = 1;
+    app_redraw = 0;
+    frames(1);
+    check("screen stream on again: a full redraw asked for", so_on);
+    prm[P_SCROUT] = 0;
+    frames(1);
+}
+
+static void screen_out(void)
+{
+    uint32_t i, j, same = 1, first;
+    power_cycle();
+    host_adc[FM1_ADC_MASTER] = 1023;
+    frames(400);
+    check("SCREEN OUT: off by default, GLOBAL's KNOB 4", prm[P_SCROUT] == 0u && PAGE_KNOB[PG_GLO][3] == P_SCROUT && !so_on);
+    set_page(PG_GLO);
+    host_turn(EN_K4, 1);
+    host_frame();
+    check("KNOB 4: SCREEN OUT on, the stream kept", prm[P_SCROUT] == 1u && so_on);
+    host_frame();
+    host_png("build/shots/global_screen_out.png");
+    check("GLOBAL with SCREEN OUT: nothing cut", host_clipped == 0u);
+
+    /* the stream: channels 1-2 what the host got before (snd.echo), 3-4 the screen */
+    prm[P_RVMIX] = 0;
+    sim.on = 1;
+    fm1_in.notes = 1u | 1u << 7 | 1u << 12;
+    run(FS / 2u);
+    uh_start();
+    usb_run(200);
+    for (i = 0; i < uh_n && !uh_got[i]; i++)
+        ;
+    first = i;
+    for (j = 0; j < uh_out_n && uh_out[2u * j] == 0 && uh_out[2u * j + 1u] == 0; j++)
+        ;
+    for (i = first; i < uh_n && j < uh_out_n; i++, j++)
+        if (uh_l(i) != uh_out[2u * j] || uh_r(i) != uh_out[2u * j + 1u])
+            same = 0;
+    check("USB channels 1-2: the vocoder as the codec plays it (MASTER full), frame for frame",
+          same && uh_n - first > 20000u);
+    check("USB: no glitch (no underrun, overrun or empty frame)", !uac.underruns && !uac.overruns && !uac.missed);
+    screen_stream();
+    fm1_in.notes = 0;
+
+    /* USB MIC: SCREEN OUT off, and it stays off there */
+    set_page(PG_GLO);
+    host_turn(EN_K4, 1);
+    host_frame();
+    check("SCREEN OUT on (before USB MIC)", prm[P_SCROUT] == 1u && so_on);
+    host_turn(EN_K3, 1);
+    host_frame();
+    check("USB to MIC: SCREEN OUT turns off", prm[P_USBM] == 1u && prm[P_SCROUT] == 0u && !so_on);
+    host_turn(EN_K4, 1);
+    host_frame();
+    check("KNOB 4 with USB MIC: stays off, said", prm[P_SCROUT] == 0u && !so_on &&
+          !strcmp(ui.msg, "SCREEN OUT: USB COMPUTER ONLY"));
+    host_turn(EN_K3, -1);
+    host_frame();
+    check("USB back to COMPUTER: SCREEN OUT still off (turned off, not paused)", prm[P_USBM] == 0u && prm[P_SCROUT] == 0u);
+    host_turn(EN_K4, 1);
+    host_frame();
+    check("  KNOB 4 turns it on again", prm[P_SCROUT] == 1u && so_on);
+
+    host_nor_erase();                            /* SAVE keeps it (as every setting) */
+    tap(B_SAVE);
+    power_cycle();
+    frames(2);
+    check("SCREEN OUT: kept by SAVE, back at power-on", ui.saved == 0 && prm[P_SCROUT] == 1u && so_on);
+    host_nor_erase();
+    power_cycle();
+    frames(2);
+    check("SCREEN OUT: an older record (none): off", prm[P_SCROUT] == 0u && !so_on);
+    so_set_on(0);
+}
+
 int main(void)
 {
     if (system("mkdir -p build/shots"))
@@ -1598,6 +1831,7 @@ int main(void)
     algorithms();
     ring_comb();
     panel_pages();
+    screen_out();
     puts(failed ? "APP TEST FAILED" : "app test passed");
     return failed ? 1 : 0;
 }

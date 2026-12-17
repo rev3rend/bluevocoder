@@ -3,6 +3,8 @@
 /* Host test of the USB descriptor layouts in src/usb.c (#67), one build per variant:
  *   -DT_CDC=0/1 (FELUCCA_CDC)  -DT_UAC=0/1 (FELUCCA_UAC)  -DT_LAYOUT=0..3 (FELUCCA_USB_LAYOUT)
  *   -DT_ON=0/1 (usb_cdc_on: the console presented or not)  -DT_48K=0/1 (FELUCCA_UAC_48K, default 1)
+ *   -DT_CH=2/4 (FELUCCA_UAC_CH, default 2: Solinaesque's 4 channels, 1.0's bytes with the channel counts, EP 0x84's
+ *   size and bcdDevice + 0.80 changed, nothing else; and the safe mode, usb_uac_switch(0): 1.0's MIDI build)
  *   -DT_ASF=0/1 (FELUCCA_UAC_AS_FIRST, default 1: the audio streaming interface first in the AC collection)
  *   -DT_OUT=0/1 (FELUCCA_UAC_OUT, Blue Vocoder: the host's audio to the FM-1, a second audio streaming interface
  *   with EP 0x04 OUT; needs T_UAC=1 T_48K=0 T_CDC=0; and usb_uac_switch(0): the plain MIDI device, 1.0's bytes)
@@ -39,6 +41,10 @@
 #define T_ASF 1
 #endif
 #define FELUCCA_UAC_AS_FIRST T_ASF
+#ifndef T_CH
+#define T_CH 2
+#endif
+#define FELUCCA_UAC_CH T_CH
 #ifndef T_DISK
 #define T_DISK 0
 #endif
@@ -71,7 +77,8 @@ static uint32_t le16(const uint8_t *p) { return p[0] | (uint32_t)p[1] << 8; }
 #define CDC_SHOWN (T_CDC && T_ON)
 #define AUDIO_48K (T_UAC && T_48K)
 #define AS_FIRST (T_UAC && T_ASF)
-#define BCD_EXPECT (0x300u + 0x10 * (T_UAC + AUDIO_48K) + 0x08 * AS_FIRST + 0x40 * T_OUT + (CDC_SHOWN ? 1 + 2 * T_LAYOUT : 0))
+#define CH4 (T_UAC && T_CH == 4)
+#define BCD_EXPECT (0x300u + 0x10 * (T_UAC + AUDIO_48K) + 0x08 * AS_FIRST + 0x40 * T_OUT + 0x80 * CH4 + (CDC_SHOWN ? 1 + 2 * T_LAYOUT : 0))
 
 /* AppleUSBAudio-273.4.1 AUAConfigurationDictionary::parseConfigurationDescriptor (the kernel USB audio driver of
  * macOS up to 15), reduced to its walk of the AC collection: the list of baInterfaceNr is walked with the count
@@ -164,6 +171,24 @@ static int same_as(const uint8_t *dev, const uint8_t *c, uint32_t n, const uint8
                 v11_cfg[off + 9] = t;
                 break;
             }
+    }
+    if (CH4) {                                         /* 4 channels: the line input terminal and the format's
+                                                        * bNrChannels 2 -> 4, EP 0x84 184 -> 368 B, bcdDevice + 0.80 */
+        uint32_t as = 0;
+        v11_dev[12] = (uint8_t)(v11_dev[12] + 0x80);
+        for (off = 0; off < rn; off += v11_cfg[off]) {
+            uint8_t *d = v11_cfg + off;
+            if (d[1] == 4)
+                as = d[5] == 1 && d[6] == 2;
+            if (d[1] == 0x24 && d[2] == 2 && d[0] == 12 && d[4] == 0x03 && d[5] == 0x06 && !as)
+                d[7] = 4;                              /* input terminal 1 (line) */
+            if (as && d[1] == 0x24 && d[2] == 2 && d[0] == 11)
+                d[4] = 4;                              /* type I format */
+            if (d[1] == 5 && d[2] == 0x84) {
+                d[4] = 368 & 0xFF;
+                d[5] = 368 >> 8;
+            }
+        }
     }
     return !memcmp(dev, v11_dev, 18) && n == rn && !memcmp(c, v11_cfg, n);
 }
@@ -375,8 +400,24 @@ int main(void)
         snprintf(name, sizeof name, "audio input: %u rate(s) %u%s, EP 0x84 %u B", rates, r0, rates > 1 ? " 48000" : "",
                  maxp);
         check(name, AUDIO_48K ? rates == 2 && r0 == 44100 && r1 == 48000 && maxp == 196
-                              : rates == 1 && r0 == 44100 && maxp == 184);
+                              : rates == 1 && r0 == 44100 && maxp == (CH4 ? 368u : 184u));
     }
+#if FELUCCA_UAC
+    {   /* the safe mode (usb_uac_switch(0)): the plain MIDI device, 1.0's MIDI build byte for byte; then audio again */
+        const uint8_t *dd, *cd;
+        uint16_t dl, cl;
+        int ok;
+        usb_uac_on = 0;
+        ok = get_desc(0x0100, &dd, &dl) && get_desc(0x0200, &cd, &cl) && dl == sizeof V10_MIDI_DEV &&
+             !memcmp(dd, V10_MIDI_DEV, dl) && cl == sizeof V10_MIDI_CFG && !memcmp(cd, V10_MIDI_CFG, cl);
+        check("safe mode (HOME at power-on): the plain MIDI device, 1.0's bytes", ok);
+        ok = get_desc(0x0302, &dd, &dl) && dd == STR2;
+        check("safe mode: the same product name (the installers find it)", ok);
+        usb_uac_on = 1;
+        ok = get_desc(0x0200, &cd, &cl) && cl == n && !memcmp(cd, c, n);
+        check("audio on again: the audio device's descriptors", ok);
+    }
+#endif
 
 #if T_OUT
     /* ---- the output (Blue Vocoder): its terminals, its format, its endpoint; the AC header's wTotalLength ---- */

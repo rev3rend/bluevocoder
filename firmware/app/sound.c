@@ -106,6 +106,24 @@ static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
     return knee;
 }
 
+#if FELUCCA_UAC
+/* the USB audio input, 4 channels (usb.c FELUCCA_UAC_CH): 1-2 the output as the host gets it (snd.echo: OUTPUT
+ * INTERNAL has made it silence), 3-4 the screen (scrout.c; SCREEN OUT off or USB MIC: zeros), raw */
+static int32_t snd_usb[FELUCCA_UAC_CH * CTL];
+static __attribute__((noinline)) void snd_usb_tap(uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        snd_usb[FELUCCA_UAC_CH * i] = snd.echo[2u * i];
+        snd_usb[FELUCCA_UAC_CH * i + 1u] = snd.echo[2u * i + 1u];
+    }
+#if FELUCCA_UAC_CH == 4 && FELUCCA_SCROUT
+    so_block(&snd_usb[2], FELUCCA_UAC_CH, n);    /* channels 3-4: the screen; never to a speaker (full-scale data) */
+#endif
+    uac_tap(snd_usb, n);
+}
+#endif
+
 static void snd_block(int32_t *out, uint32_t n)
 {
     uint32_t pkt, i, knee;
@@ -176,6 +194,7 @@ static void snd_block(int32_t *out, uint32_t n)
         for (i = 0; i < 2u * n; i++)
             snd.echo[i] = 0;
 #if FELUCCA_UAC
-    uac_tap(snd.echo, n);                        /* back to the host (usb.c: its ring, fed while the host records) */
+    if (uac.feed)                                /* back to the host (usb.c: its ring, fed while the host records) */
+        snd_usb_tap(n);
 #endif
 }
