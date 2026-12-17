@@ -16,5 +16,6 @@ fx_block 313
 resyn_block 4596
 resyn_step 1243
 snd_usb_tap 7
-so_block 277
+so_block 281
 uac_tap 19
+so_snap_take 4

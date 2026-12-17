@@ -1640,6 +1640,7 @@ static void master(uint32_t v)                          /* the MASTER pot, read 
  * the header and the Fletcher-32 (plain mod 65535 here, not the firmware's folds), draw its half from the palette */
 static uint16_t dec_img[240 * 240];
 static uint16_t dec_w[2][UH_MAX];
+/* 1-bit (FELUCCA_SCROUT_BITS 1, version 2): a block of 1838 words a half, the colours of 0 and 1, 16 pixels a word */
 static int dec_half(const uint16_t *w, uint32_t n, uint32_t from, uint32_t want_half, uint32_t *frame, uint32_t *at)
 {
     uint32_t p, i;
@@ -1647,18 +1648,18 @@ static int dec_half(const uint16_t *w, uint32_t n, uint32_t from, uint32_t want_
         uint32_t s1 = 0, s2 = 0;
         if (w[p] != 0x464Du || w[p + 1] != 0x3120u || w[p + 2] != 0x5343u || w[p + 3] != 0x524Eu)
             continue;
-        if (w[p + 4] != (1u << 8 | want_half) || w[p + 6] != 120u * want_half || w[p + 7] != 120u)
+        if (w[p + 4] != (2u << 8 | want_half) || w[p + 6] != 120u * want_half || w[p + 7] != 120u)
             continue;
-        for (i = 4; i < 7224u; i++) {
+        for (i = 4; i < 1810u; i++) {
             s1 = (s1 + w[p + i]) % 65535u;
             s2 = (s2 + s1) % 65535u;
         }
-        if (w[p + 7224] != s1 || w[p + 7225] != s2)
+        if (w[p + 1810] != s1 || w[p + 1811] != s2)
             continue;
-        for (i = 0; i < 7200u; i++) {
-            uint32_t word = w[p + 24 + i], k;
-            for (k = 0; k < 4u; k++)
-                dec_img[(120u * want_half + i / 60u) * 240u + (i % 60u) * 4u + k] = w[p + 8 + ((word >> (12 - 4 * k)) & 15u)];
+        for (i = 0; i < 1800u; i++) {
+            uint32_t word = w[p + 10 + i], k;
+            for (k = 0; k < 16u; k++)
+                dec_img[(120u * want_half + i / 15u) * 240u + (i % 15u) * 16u + k] = w[p + 8 + ((word >> (15 - k)) & 1u)];
         }
         *frame = w[p + 5];
         *at = p;
@@ -1667,19 +1668,58 @@ static int dec_half(const uint16_t *w, uint32_t n, uint32_t from, uint32_t want_
     return 0;
 }
 
-static void screen_stream(void)
+static uint16_t ss_expect(uint16_t c)                  /* the rule: a fifth of the way from the background to white */
 {
-    uint32_t i, f0 = 0, f1 = 0, a0 = 0, a1 = 0, f0b = 0, a0b = 0, same = 0, tok = 0, ok0, ok1;
-    uint16_t pal[16];
-    int all_pal = 1;
-    prm[P_SCROUT] = 1;                                 /* GLOBAL's SCREEN OUT (off by default) */
-    frames(4);                                          /* the page drawn into the copy */
-    uh_n = uh_out_n = 0;
-    usb_run(200);                                       /* 25 600 frames: three blocks and more (the stream already runs) */
+    uint32_t lb = so_lum(so_token(0));
+    return so_lum(c) > lb + (255u - lb) / 5u ? (uint16_t)FELUCCA_SCROUT_FG : so_token(0);
+}
+
+static void ss_words(void)                             /* the capture's channels 3 and 4 as words */
+{
+    uint32_t i;
     for (i = 0; i < uh_n; i++) {
         dec_w[0][i] = (uint16_t)(uh_34[i] & 0xFFFFu);
         dec_w[1][i] = (uint16_t)(uh_34[i] >> 16);
     }
+}
+
+static void ss_capture(uint32_t halves)
+{
+    uh_n = uh_out_n = 0;
+    usb_run(halves);
+    ss_words();
+}
+
+static void ss_mid_block(void)                         /* a fresh capture, run on to the middle of a block begun in it */
+{
+    uint32_t f = so.frame;
+    uh_n = uh_out_n = 0;
+    while (so.frame == f)
+        usb_run(1);
+    while (so.pos < 600u)
+        usb_run(1);
+}
+
+static int ss_frame(uint32_t want, uint16_t *img)      /* frame want (both halves) from the capture into img */
+{
+    uint32_t a = 0, f = 0, got = 0, h;
+    for (h = 0; h < 2u; h++)
+        for (a = 0; dec_half(dec_w[h], uh_n, a, h, &f, &a); a++)
+            if (f == (want & 0xFFFFu)) {
+                memcpy(img + 120u * 240u * h, dec_img + 120u * 240u * h, 120u * 240u * sizeof *img);
+                got++;
+                break;
+            }
+    return got == 2u;
+}
+
+static void screen_stream(void)
+{
+    static uint16_t before[240 * 240], img[240 * 240];
+    uint32_t i, f0 = 0, f1 = 0, a0 = 0, a1 = 0, f0b = 0, a0b = 0, same = 0, ones = 0, ok0, ok1, fr;
+    prm[P_SCROUT] = 1;                                 /* SCREEN OUT (off by default) */
+    frames(4);                                          /* the page drawn into the copy */
+    ss_capture(60);                                     /* 7 680 frames: four blocks and more */
     {   /* the capture as a 4-channel WAV, for tools/scrout_decode.py (run_tests.sh decodes it) */
         FILE *f = fopen("build/screen_stream.wav", "wb");
         uint32_t bytes = uh_n * 8u, v;
@@ -1703,37 +1743,55 @@ static void screen_stream(void)
     }
     ok0 = (uint32_t)dec_half(dec_w[0], uh_n, 0, 0, &f0, &a0);
     ok1 = (uint32_t)dec_half(dec_w[1], uh_n, 0, 1, &f1, &a1);
-    check("screen stream: both halves found by sync, header and checksum", ok0 && ok1);
+    check("screen stream (1-bit): both halves found by sync, version 2 header and checksum", ok0 && ok1);
     check("screen stream: a frame's halves side by side (same sample, frame)", a0 == a1 && f0 == f1);
-    check("screen stream: the next block 7350 samples on, frame + 1",
-          dec_half(dec_w[0], uh_n, a0 + 1u, 0, &f0b, &a0b) && a0b == a0 + 7350u && f0b == ((f0 + 1u) & 0xFFFFu));
-    for (i = 0; i < 16u; i++)
-        pal[i] = so_token(i);
+    check("screen stream: the next block 1838 samples on (24 a second), frame + 1",
+          dec_half(dec_w[0], uh_n, a0 + 1u, 0, &f0b, &a0b) && a0b == a0 + 1838u && f0b == ((f0 + 1u) & 0xFFFFu));
     for (i = 0; i < 240u * 240u; i++) {
-        uint32_t k, in_pal = 0, dec_in = 0;
-        for (k = 0; k < 16u; k++) {
-            in_pal |= host_fb[i] == pal[k];
-            dec_in |= dec_img[i] == pal[k];
-        }
-        all_pal &= dec_in;
-        if (in_pal) {
-            tok++;
-            same += dec_img[i] == host_fb[i];
-        }
+        same += dec_img[i] == ss_expect(host_fb[i]);
+        ones += dec_img[i] != so_token(0);
     }
-    printf("   (screen: %u of 57600 pixels are palette colours, %u decoded exactly)\n", tok, same);
-    check("screen stream: every palette-coloured pixel decodes exactly", tok > 40000u && same == tok);
-    check("screen stream: every decoded pixel a palette colour (blends: nearest)", all_pal);
+    printf("   (screen: %u of 57600 pixels as the rule says, %u lit)\n", same, ones);
+    check("screen stream: every pixel 1 or 0 as its colour's brightness says (a fifth of the way to white)",
+          same == 240u * 240u && ones > 2000u && ones < 30000u);
+    check("screen stream: the colours sent: 0 the background, 1 FELUCCA_SCROUT_FG",
+          dec_w[1][a1 + 8u] == so_token(0) && dec_w[1][a1 + 9u] == (uint16_t)FELUCCA_SCROUT_FG &&
+          so_token(0) == T_BG && dec_w[1][a1 + 9u] != dec_w[1][a1 + 8u]);
     host_png("build/shots/screen_stream_panel.png");
+    memcpy(before, host_fb, sizeof before);
     memcpy(host_fb, dec_img, sizeof host_fb);
     host_png("build/shots/screen_stream_decoded.png");
+    memcpy(host_fb, before, sizeof host_fb);
+    dec_w[0][a0 + 500u] ^= 0x0100u;                     /* one pixel changed in transit: the checksum says so */
+    check("screen stream: one damaged word fails the checksum", !dec_half(dec_w[0], a0 + 1838u, a0, 0, &f0b, &a0b));
+
+    /* tear-free: the frame being sent when the screen changes is the screen before it, whole; the next one after */
+    ss_mid_block();
+    fr = so.frame;
+    lcd_fill(0, 0, 240, 240, 0xFFFFu);                  /* (the copy all 1, as the panel will be white) */
+    usb_run(40);
+    ss_words();
+    for (i = 0, same = 1; ss_frame(fr, img) && i < 240u * 240u; i++)
+        same &= img[i] == ss_expect(before[i]);
+    check("tear-free: the frame sent while the screen changed is the screen before it, whole",
+          i == 240u * 240u && same);
+    for (i = 0, same = 1; ss_frame(fr + 1u, img) && i < 240u * 240u; i++)
+        same &= img[i] == (uint16_t)FELUCCA_SCROUT_FG;
+    check("  and the next frame the screen after it", i == 240u * 240u && same);
+    ss_mid_block();
+    fr = so.frame;
+    lcd_fill(0, 0, 240, 240, so_token(0));              /* (the copy all 0 ...) */
+    so_busy = 1;                                        /* (... and still being written when the next block starts) */
+    usb_run(40);
+    so_busy = 0;
+    ss_words();
+    for (i = 0, same = 1; ss_frame(fr + 1u, img) && i < 240u * 240u; i++)
+        same &= img[i] == (uint16_t)FELUCCA_SCROUT_FG;
+    check("tear-free: a block starting mid-write sends the last snapshot again (never a half-written one)",
+          i == 240u * 240u && same);
     app_redraw = 1;                                     /* (the panel again) */
     frames(2);
-    dec_w[0][a0 + 3000u] ^= 0x0100u;                    /* one pixel changed in transit: the checksum says so */
-    check("screen stream: one damaged word fails the checksum", !dec_half(dec_w[0], a0 + 7350u, a0, 0, &f0b, &a0b));
-    for (i = 0; i < 16u && dec_w[1][a1 + 8u + i] == so_token(i); i++)
-        ;
-    check("screen stream: the palette sent: the theme's 16 tokens, in order", i == 16u && so_token(0) == T_BG);
+
     prm[P_SCROUT] = 0;
     frames(1);
     uh_n = uh_out_n = 0;

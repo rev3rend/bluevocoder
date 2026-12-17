@@ -6,8 +6,8 @@ DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS inst
 spectral ones) and six more ways to play the voice (ring modulation, combs, LPC, two harmonizers), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
 screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.4
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.4)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.5
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.5)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
@@ -16,7 +16,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.4.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.5.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does

@@ -13,7 +13,8 @@ import sys
 import wave
 
 SYNC = (0x464D, 0x3120, 0x5343, 0x524E)
-BLOCK = 7350
+# version: (block, first pixel word, pixel words, bits a pixel, colours)
+FMT = {1: (7350, 24, 7200, 4, 16), 2: (1838, 10, 1800, 1, 2)}
 
 
 def words(path):
@@ -27,22 +28,26 @@ def words(path):
 
 
 def blocks(w, half):
-    """yields (frame number, palette, 7200 pixel words) for each block that checks out; counts the failures"""
+    """yields (frame number, colours, pixel words, bits a pixel, where) for each block that checks out (version 1:
+    4-bit, 16 colours; version 2: 1-bit, 2 colours); counts the failures"""
     p, bad = 0, 0
-    while p + BLOCK <= len(w):
-        if tuple(w[p:p + 4]) != SYNC or w[p + 4] != (1 << 8 | half) or w[p + 6] != 120 * half or w[p + 7] != 120:
+    while p + 8 <= len(w):
+        v = w[p + 4] >> 8
+        if (tuple(w[p:p + 4]) != SYNC or v not in FMT or w[p + 4] & 0xFF != half or w[p + 6] != 120 * half or
+                w[p + 7] != 120 or p + FMT[v][0] > len(w)):
             p += 1
             continue
+        block, pix, n, bits, ncol = FMT[v]
         s1 = s2 = 0
-        for x in w[p + 4:p + 7224]:
+        for x in w[p + 4:p + pix + n]:
             s1 = (s1 + x) % 65535
             s2 = (s2 + s1) % 65535
-        if (w[p + 7224], w[p + 7225]) != (s1, s2):
+        if (w[p + pix + n], w[p + pix + n + 1]) != (s1, s2):
             bad += 1
             p += 1
             continue
-        yield w[p + 5], w[p + 8:p + 24], w[p + 24:p + 7224], p
-        p += BLOCK
+        yield w[p + 5], w[p + 8:p + 8 + ncol], w[p + pix:p + pix + n], bits, p
+        p += block
     blocks.bad = bad
 
 
@@ -70,17 +75,20 @@ def main():
     print("%d samples at %d Hz" % (len(w3), rate))
     halves = [{}, {}]
     for h, w in ((0, w3), (1, w4)):
-        for f, pal, pix, at in blocks(w, h):
-            halves[h][f] = (pal, pix, at)
+        for f, pal, pix, bits, at in blocks(w, h):
+            halves[h][f] = (pal, pix, at, bits)
         print("channel %d: %d blocks, %d failed the checksum" % (3 + h, len(halves[h]), blocks.bad))
     both = sorted(set(halves[0]) & set(halves[1]))
     for f in both:
         img = [(0, 0, 0)] * (240 * 240)
         for h in (0, 1):
-            pal, pix, _ = halves[h][f]
+            pal, pix, _, bits = halves[h][f]
+            per = 16 // bits                       # pixels a word, the leftmost in the top bits
+            wpr = 240 // per                        # words a row
             for i, x in enumerate(pix):
-                for k in range(4):
-                    img[(120 * h + i // 60) * 240 + (i % 60) * 4 + k] = rgb(pal[(x >> (12 - 4 * k)) & 15])
+                for k in range(per):
+                    c = (x >> (16 - bits * (k + 1))) & ((1 << bits) - 1)
+                    img[(120 * h + i // wpr) * 240 + (i % wpr) * per + k] = rgb(pal[c])
         save(os.path.join(out, "frame_%05d" % f), img)
     print("%d whole frames -> %s%s" % (len(both), out, (": %d .. %d" % (both[0], both[-1])) if both else ""))
     if both and any(halves[0][f][2] != halves[1][f][2] for f in both):

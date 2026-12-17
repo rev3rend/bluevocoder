@@ -5,6 +5,9 @@ Blue Vocoder sends a copy of its 240 × 240 screen on **channels 3 and 4** of it
 side is `firmware/src/scrout.c`; a reference decoder is `tools/scrout_decode.py`. In Max: `fm1.screen~` from
 [fm1screen](https://github.com/rev3rend/fm1screen) outputs the screen as a Jitter matrix.
 
+Blue Vocoder sends the **1-bit** form (version 2, below): ~24 frames a second, each one instant (tear-free), in
+its background and theme colours. `fm1.screen~` 0.2.0 or later reads it (0.1.0 reads only version 1).
+
 > **Never send channels 3–4 to a speaker or headphones.** They are data: close to white noise at full scale.
 
 ## What the computer must preserve
@@ -38,15 +41,35 @@ and carry the same frame number. Words are given as unsigned 16-bit values.
 The checksum: `s1 = s2 = 0`; for each word `w` of 4..7223: `s1 = (s1 + w) % 65535; s2 = (s2 + s1) % 65535`. Word 7224
 is `s1`, word 7225 is `s2`.
 
+## The 1-bit block (version 2)
+
+A firmware whose screen moves a lot (Wavegrains, Blue Vocoder) sends one bit a pixel instead: a quarter of the words,
+so **1838 samples** a block, ~24 frames a second. Same sync, same halves, same checksum; word 4's version is 2.
+
+| Words | Content |
+| --- | --- |
+| 0–3 | sync, as above |
+| 4 | `2 << 8 \| half` |
+| 5, 6, 7 | frame number, first row, rows (120), as above |
+| 8, 9 | the colours of 0 and 1, RGB565 (0: the background; 1: the firmware's theme colour) |
+| 10–1809 | the pixels: 120 rows × 15 words; each word holds 16 pixels, the leftmost in the top bit |
+| 1810, 1811 | Fletcher-32 sum1, sum2 over words 4–1809 |
+| 1812–1837 | 0 |
+
+A pixel is 1 when its colour is brighter than the background by more than a fifth of the way to white (tracks, lines
+and panels stay 0; text, values, bars and meters are 1). A decoder tells the two kinds apart by word 4 and draws each
+with its own colours: a recording can hold both (a firmware changed while recording).
+
 ## Decoding
 
-1. Read each channel's words in a ring of at least 2 × 7350 samples.
+1. Read each channel's words in a ring of at least 2 × 7350 samples (2 × 1838 for 1-bit).
 2. Look for the sync (words 0–3). A match can happen by chance in pixel data, so check words 4, 6 and 7 and the
    checksum before taking the block.
-3. Once a block checks out, the next one starts exactly 7350 samples later: a decoder that has locked on can check
+3. Once a block checks out, the next one starts exactly 7350 samples later (1-bit: 1838): a decoder that has locked on can check
    there first.
 4. Draw the half: for row `r` (0..119) and word `k` (0..59), the four pixels `x = 4k .. 4k + 3` of screen row
-   `first_row + r`, each `palette[index]`.
+   `first_row + r`, each `palette[index]`. 1-bit: word `k` (0..14), the 16 pixels `x = 16k .. 16k + 15`, each the
+   colour of its bit.
 5. A block that fails the checksum is dropped (the last good half stays on screen).
 
 ## The palette
@@ -67,5 +90,9 @@ fail the checksum and are dropped, and the stream is whole again from the next b
 
 ## Timing and tearing
 
-The firmware reads its copy of the screen as it sends: a frame drawn while it is sent can mix old and new rows. The
-checksum covers what was sent, so such a frame still checks out; the next frame is whole.
+4-bit (version 1): the firmware reads its copy of the screen as it sends, so a frame drawn while it is sent can mix
+old and new rows (something moving leans). The checksum covers what was sent, so such a frame still checks out.
+
+1-bit (version 2): the firmware sends a snapshot of its copy taken as each block starts, so every frame shows one
+instant. If the screen is being written at that moment, the last snapshot goes again (the same picture twice, never
+a torn one).

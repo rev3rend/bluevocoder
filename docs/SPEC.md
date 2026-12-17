@@ -381,11 +381,12 @@ delay with two taps and a crossfading window function", after their gen~ Harmoni
 
 ## Screen out (1.4, 2026-12-17)
 
-GLOBAL KNOB 4, **SCREEN OUT** (off by default, kept by SAVE): a copy of the screen at 6 frames a second on USB input
-channels 3–4 (`firmware/src/scrout.c`, [docs/SCREEN_STREAM.md](SCREEN_STREAM.md); the palette the theme's 16 colours),
+GLOBAL KNOB 4, **SCREEN OUT** (off by default, kept by SAVE): a copy of the screen on USB input channels 3–4
+(`firmware/src/scrout.c`, [docs/SCREEN_STREAM.md](SCREEN_STREAM.md)), in the 1-bit form (2026-12-17,
+`FELUCCA_SCROUT_BITS 1`): ~24 frames a second, each one instant (the bars arrive whole), in the theme's background and
+light blue; a pixel is lit when it is a fifth of the way from the background to white,
 as in Solinaesque, Looching 2026, Percolator and Wavegrains. In Max, [fm1screen](https://github.com/rev3rend/fm1screen)'s
-`fm1.screen~` shows it. Never to a speaker: it is full-scale data. Off: zeros. Rows are read as they are sent, so a
-thing that moves during a frame's 1/6 s leans.
+`fm1.screen~` (0.2.0 or later) shows it. Never to a speaker: it is full-scale data. Off: zeros.
 
 - **Only with USB: COMPUTER.** Turning USB to MIC turns SCREEN OUT off (there is no computer on the port); KNOB 4
   stays OFF while on MIC and says `SCREEN OUT: USB COMPUTER ONLY`. Back on COMPUTER it stays off until turned on.

@@ -74,6 +74,7 @@ static uint32_t host_blits, host_pixels; /* drawing cost: transfers and pixels s
 static void lcd_sync(void) {}
 static void lcd_wake_now(void) {}
 static void lcd_init(void) {}
+#define FELUCCA_SCROUT_BITS 1    /* (as firmware.c) */
 #define FELUCCA_SCROUT 1          /* (as firmware.c: the screen's copy, scrout.c, kept by both calls below) */
 static void so_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c);
 static void so_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px);

@@ -13,6 +13,14 @@
  * 240 x 240 / 2 = 28 800 bytes in the pool (or in RAM, FELUCCA_SCROUT_RAM: a firmware whose pool is full), rows of
  * 120 bytes, the left pixel in the high nibble.
  *
+ * FELUCCA_SCROUT_BITS 1 (Wavegrains, Blue Vocoder: screens that move a lot): one bit a pixel instead, four times the
+ * frame rate (24 a second). A pixel is 1 when its colour is brighter than the background by more than a fifth of the
+ * way to white (so tracks, lines and panels stay 0; labels, values, bars and meters are 1), and the stream says which
+ * two colours 0 and 1 stand for: the background and FELUCCA_SCROUT_FG (default: the theme's colour; greys: white).
+ * The copy is 240 x 30 bytes (7 200), the left pixel in the high bit; and the stream sends a snapshot of it (7 200
+ * more), taken at the start of each block, so every frame shows one instant (no row read later than another). If the
+ * main loop is writing the copy at that moment, the last snapshot goes again (the same frame twice, never a torn one).
+ *
  * The stream, per channel, blocks of SO_BLOCK = 7350 samples (44 100 / 6: 6 frames a second at the codec's ~44 117.6
  * Hz), channel 3 the top half (rows 0..119), channel 4 the bottom (120..239); words as 16-bit sample bit patterns:
  *   0..3        sync 0x464D 0x3120 0x5343 0x524E ("FM1 SCRN")
@@ -23,20 +31,52 @@
  *   24..7223    the pixels: 120 rows x 60 words, 4 pixels a word, the leftmost in the top nibble
  *   7224, 7225  Fletcher-32 over words 4..7223: sum1, sum2 (mod 65535)
  *   7226..7349  0
- * The pixels are read live: a frame drawn while it is sent may mix old and new rows (the checksum is of what was sent). */
+ * The pixels are read live: a frame drawn while it is sent may mix old and new rows (the checksum is of what was sent).
+ *
+ * 1-bit (version 2), per channel, blocks of SO_BLOCK = 1838 samples (~24 frames a second):
+ *   0..3        sync, as above
+ *   4           version 2 << 8 | half
+ *   5, 6, 7     frame number, first row, rows (120)
+ *   8, 9        the colours of 0 and 1, RGB565
+ *   10..1809    the pixels: 120 rows x 15 words, 16 pixels a word, the leftmost in the top bit
+ *   1810, 1811  Fletcher-32 over words 4..1809
+ *   1812..1837  0 */
 
+#ifndef FELUCCA_SCROUT_BITS
+#define FELUCCA_SCROUT_BITS 4
+#endif
+#if FELUCCA_SCROUT_BITS == 4
+#define SO_VER 1u
 #define SO_BLOCK 7350u           /* samples a frame a channel: 44 100 / 6 */
-#define SO_PAL 8u                /* the palette's first word */
 #define SO_PIX 24u               /* the pixels' first word */
 #define SO_NPIX 7200u            /* 120 rows x 60 words */
-#define SO_SUM (SO_PIX + SO_NPIX)   /* the checksum's two words */
 #define SO_ROW_B 120u            /* bytes a row in the copy */
+#elif FELUCCA_SCROUT_BITS == 1
+#define SO_VER 2u
+#define SO_BLOCK 1838u           /* samples a frame a channel: ~44 100 / 24 */
+#define SO_PIX 10u
+#define SO_NPIX 1800u            /* 120 rows x 15 words */
+#define SO_ROW_B 30u
+#else
+#error "FELUCCA_SCROUT_BITS: 4 or 1"
+#endif
+#define SO_PAL 8u                /* the palette's first word (1-bit: the two colours) */
+#define SO_SUM (SO_PIX + SO_NPIX)   /* the checksum's two words */
 #define SO_HALF_B (120u * SO_ROW_B)
 
 #if FELUCCA_SCROUT_RAM
-static uint8_t so_fb[240u * SO_ROW_B];                                      /* (.bss) zero: every pixel index 0 */
+#define SO_MEM                   /* (.bss) */
 #else
-static uint8_t so_fb[240u * SO_ROW_B] __attribute__((section(".pool")));   /* zero: every pixel index 0 */
+#define SO_MEM __attribute__((section(".pool")))
+#endif
+static uint8_t so_fb[240u * SO_ROW_B] SO_MEM __attribute__((aligned(4)));   /* zero: every pixel index 0 */
+#if FELUCCA_SCROUT_BITS == 1
+static uint8_t so_snap[240u * SO_ROW_B] SO_MEM __attribute__((aligned(4)));   /* what the stream sends: so_fb at
+                                                                                * the block's start */
+static volatile uint8_t so_busy;                 /* the main loop writing so_fb: no snapshot now */
+#define SO_SRC so_snap
+#else
+#define SO_SRC so_fb
 #endif
 static volatile uint8_t so_on;   /* the copy kept and the stream sent (the app's setting, off at power-on until it is
                                   * read; so_set_on(1) redraws everything into the copy) */
@@ -78,11 +118,34 @@ static uint16_t so_token(uint32_t i)            /* grey i x 17 (0..255) as RGB56
 #error "FELUCCA_SCROUT_PAL: SO_PAL_UX or SO_PAL_GREYS"
 #endif
 
-static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> its token (exact, else the nearest) */
+#if FELUCCA_SCROUT_BITS == 1
+#ifndef FELUCCA_SCROUT_FG
+#if FELUCCA_SCROUT_PAL == SO_PAL_UX
+#define FELUCCA_SCROUT_FG so_token(3)           /* the theme's colour */
+#else
+#define FELUCCA_SCROUT_FG so_token(15)          /* white */
+#endif
+#endif
+static uint32_t so_lum(uint16_t c)              /* 0..255: 0.30 R + 0.59 G + 0.11 B */
+{
+    return (77u * ((c >> 11) << 3) + 150u * (((c >> 5) & 63u) << 2) + 29u * ((c & 31u) << 3)) >> 8;
+}
+#endif
+
+static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> its token (exact, else the nearest);
+                                                 * 1-bit: 1 if a fifth of the way from the background to white */
 {
     uint32_t i, best = 0, bd = 0xFFFFFFFFu;
     if (so.cache_ok && so.gen == SO_PAL_GEN && c == so.last_c)
         return so.last_i;
+#if FELUCCA_SCROUT_BITS == 1
+    {
+        uint32_t lb = so_lum(so_token(0));
+        best = so_lum(c) > lb + (255u - lb) / 5u;
+        (void)i;
+        (void)bd;
+    }
+#else
     for (i = 0; i < 16u; i++) {
         uint16_t t = so_token(i);
         int32_t dr, dg, db;
@@ -100,6 +163,7 @@ static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> 
             best = i;
         }
     }
+#endif
     so.last_c = c;
     so.last_i = (uint8_t)best;
     so.gen = SO_PAL_GEN;
@@ -109,9 +173,19 @@ static uint32_t so_index(uint16_t c)            /* main loop: a panel colour -> 
 
 static inline void so_put(uint32_t x, uint32_t y, uint32_t v)
 {
+#if FELUCCA_SCROUT_BITS == 1
+    uint8_t *b = &so_fb[y * SO_ROW_B + (x >> 3)], m = (uint8_t)(0x80u >> (x & 7u));
+    *b = (uint8_t)(v ? *b | m : *b & ~m);
+#else
     uint8_t *b = &so_fb[y * SO_ROW_B + (x >> 1)];
     *b = (uint8_t)(x & 1u ? (*b & 0xF0u) | v : (*b & 0x0Fu) | v << 4);
+#endif
 }
+#if FELUCCA_SCROUT_BITS == 1
+#define SO_BUSY(v) (so_busy = (v))
+#else
+#define SO_BUSY(v) ((void)0)
+#endif
 
 static void so_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)   /* (lcd_fill: clipped there) */
 {
@@ -119,9 +193,11 @@ static void so_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c) 
     if (!so_on)
         return;
     v = so_index(c);
+    SO_BUSY(1);
     for (j = y; j < y + h && j < 240u; j++)
         for (i = x; i < x + w && i < 240u; i++)
             so_put(i, j, v);
+    SO_BUSY(0);
 }
 
 static void so_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16_t *px)   /* px byte-swapped */
@@ -129,11 +205,13 @@ static void so_blit(uint32_t x, uint32_t y, uint32_t w, uint32_t h, const uint16
     uint32_t i, j;
     if (!so_on)
         return;
+    SO_BUSY(1);
     for (j = 0; j < h && y + j < 240u; j++)
         for (i = 0; i < w && x + i < 240u; i++) {
             uint16_t p = px[j * w + i];
             so_put(x + i, y + j, so_index((uint16_t)(p >> 8 | p << 8)));
         }
+    SO_BUSY(0);
 }
 
 /* the app's switch (main loop): on, the copy is filled from the next full redraw (app_redraw); off, channels 3-4 send 0 */
@@ -165,13 +243,33 @@ static __attribute__((noinline)) uint32_t so_word(uint32_t h, uint32_t pos)
         return pos == SO_SUM ? s1 : s2;
     }
     switch (pos) {
-    case 4: return 1u << 8 | h;
+    case 4: return SO_VER << 8 | h;
     case 5: return so.frame & 0xFFFFu;
     case 6: return 120u * h;
     case 7: return 120u;
+#if FELUCCA_SCROUT_BITS == 1
+    case 8: return so_token(0);                 /* 0: the background */
+    default: return FELUCCA_SCROUT_FG;          /* 9: 1 */
+#else
     default: return so_token(pos - SO_PAL);     /* 8..23 */
+#endif
     }
 }
+
+#if FELUCCA_SCROUT_BITS == 1
+/* audio ISR, a block's first word: the copy as it is now becomes the frame sent (unless the main loop is in the middle
+ * of writing it: then the last one again). 1 800 words, ~20 us, once a block (~42 ms) */
+static __attribute__((noinline)) void so_snap_take(void)
+{
+    uint32_t k;
+    const uint32_t *s = (const uint32_t *)(const void *)so_fb;
+    uint32_t *d = (uint32_t *)(void *)so_snap;
+    if (so_busy)
+        return;
+    for (k = 0; k < sizeof so_fb / 4u; k++)
+        d[k] = s[k];
+}
+#endif
 
 /* audio ISR: n frames of channels 3 and 4 into dst (stride: the interleaved buffer's channels; dst[0] = channel 3) */
 static __attribute__((noinline)) void so_block(int32_t *dst, uint32_t stride, uint32_t n)
@@ -183,9 +281,13 @@ static __attribute__((noinline)) void so_block(int32_t *dst, uint32_t stride, ui
         return;
     }
     for (i = 0; i < n;) {
+#if FELUCCA_SCROUT_BITS == 1
+        if (pos == 0u)
+            so_snap_take();
+#endif
         if (pos >= SO_PIX && pos < SO_PIX + SO_NPIX) {   /* the pixels: a run to the end of the block or the pixels */
             uint32_t k = pos - SO_PIX, run = SO_PIX + SO_NPIX - pos, j;
-            const uint8_t *a = &so_fb[2u * k], *b = &so_fb[SO_HALF_B + 2u * k];
+            const uint8_t *a = &SO_SRC[2u * k], *b = &SO_SRC[SO_HALF_B + 2u * k];
             uint32_t a1 = so.s1[0], a2 = so.s2[0], b1 = so.s1[1], b2 = so.s2[1];
             if (run > n - i)
                 run = n - i;
