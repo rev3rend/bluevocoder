@@ -6,8 +6,8 @@ DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS inst
 spectral ones) and six more ways to play the voice (ring modulation, combs, LPC, two harmonizers), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
 screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.5
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.5)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.6
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.6)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
@@ -16,7 +16,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.5.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.6.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does
@@ -40,10 +40,17 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.5.fwsc` (needs `
   3 to 50 on RES (32.5 by default); on the FFTs the knob is SMOOTH (the voice's spectrum blurred up to ~1.5 kHz wide).
   FREEZE holds all of them (the FFTs with a little movement left in); the bars show each one's bands, or the FFTs'
   bins (all 64; FFT512's first 240, a pixel each).
+- **Carrier presets (new in 1.6):** PRESETS browses 16 factory sounds for the carrier synth (F1..F16: CLASSIC,
+  STRINGS, CHOIR, ROBOT, BRASS, BUZZ, ...) and 32 of your own (U01..U32); the synth pages show which, with a `*` once
+  you have changed it. A tap on SAVE opens the SAVE screen (slot, name); SAVE held stores every setting; HOME held
+  reverts the preset. Program Change 0..47 picks them. The vocoder's settings are not part of a preset.
+- **All at one level (1.6):** every algorithm matched to MOOG's on average over the keys, with the FM-1's own synth
+  and a sung voice.
 - **Six more on ALGORITHM (new in 1.3),** after FFT512, where the keys play the voice itself:
   - **RING**: the synth times the voice (ring modulation); **RINGSINE**: the same with sine waves for the synth, a far
     simpler spectrum (the envelope and the LFO still shape it).
-  - **COMB**: no synth; each note a comb filter tuned to it on the voice, RES its FEEDBACK (up to 0.999).
+  - **COMB**: no synth; each note a comb filter tuned to it on the voice, RES its feedback (0.84 at 0.50, up to 0.999 at 1.00:
+    it rings early).
   - **LPC**: the voice analysed in real time (linear prediction, after Mark Cartwright's LPC-Toolkit and the author's
     lukelpc) and resynthesised from a band-limited pulse train through an all-pole filter, transposed by the keys
     (monophonic; C4 untransposed). VOCODER's knobs: ORDER, GAIN, UNVOICED, GLIDE.
@@ -59,8 +66,8 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.5.fwsc` (needs `
 - **The carrier:** a 6-voice synthesizer, two oscillators a voice (each a crossfade from a saw / triangle to a pulse,
   one SHAPE knob for both), oscillator 2 detuned in coarse and fine steps; a low-pass / high-pass filter on one knob,
   with key tracking, envelope and LFO; an ADSR; an LFO (sine, saws, triangle, square, random) for vibrato, the filter
-  and the amplifier, free or synced to the tempo. Or the carrier comes in on USB channel 2 (GLOBAL: INPUT
-  EXTERNAL).
+  and the amplifier, free or synced to the tempo. Or the carrier comes in on USB channel 2 (GLOBAL: CARRIER
+  INPUT EXTERNAL).
 - **Arpeggiator and hold:** up, down, up-down, random, as played; 1/4 to 1/32 with triplets; 1 to 4 octaves; SEQ
   holds the chord.
 - **Mix and reverb:** the dry carrier, the vocoder and the dry voice, then a tight stereo reverb.
@@ -73,22 +80,23 @@ Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.5.fwsc` (needs `
   message and the USB stream's state is spoken in full words. The FM-1 stays silent on USB until a reader asks. A
   MIDItoSpeech device file for [synthaccess](https://github.com/IDMNYU/synthaccess) speaks every control it sends, in
   the screen's words: [docs/synthaccess/](docs/synthaccess/) (how to use it).
-- **Settings kept:** SAVE stores every setting; they come back at power-on.
+- **Settings kept:** SAVE held stores every setting (and the carrier preset in use); they come back at power-on.
 
 ## Playing it
 
 | Control | |
 | --- | --- |
 | Keys, OCT− / OCT+ | the synth (6 voices), three octaves either way |
-| SELECT | the pages: VOCODER, VOCODER 2, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (INPUT, OUTPUT, USB, SCREEN OUT), MIDI |
-| KNOB 1–4 | the page's four controls (VOCODER: RES / SMOOTH / FEEDBACK, GAIN, NOISE, SHIFT; on LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN; HARMONIZE: WINDOW, GAIN, DELAY, FEEDBACK; VOCODER 2: ATTACK, RELEASE, SPREAD) |
+| SELECT | the pages: VOCODER, VOCODER 2, OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2, ARP, REVERB, MIX, GLOBAL (CARRIER INPUT, OUTPUT, USB, SCREEN OUT), MIDI |
+| KNOB 1–4 | the page's four controls (VOCODER: RES / SMOOTH, GAIN, NOISE, SHIFT; on LPC: ORDER, GAIN, UNVOICED, GLIDE; PSOLA: GRID, GAIN, GRAIN; HARMONIZE: WINDOW, GAIN, DELAY, FEEDBACK; VOCODER 2: ATTACK, RELEASE, SPREAD) |
 | ALGORITHM | MOOG, ROLAND, KORG, PAIA, EMS, BARK, FFT128, FFT512, RING, RINGSINE, COMB, LPC, PSOLA, HARMONIZE (VOCODER's top row shows it) |
-| HOME | VOCODER; on it, VOCODER 2 (held in the first 3 s after power-on: USB MIDI only, a way to the update path) |
+| HOME | VOCODER; on it, VOCODER 2 (held in the first 3 s after power-on: USB MIDI only, a way to the update path; held later: the carrier preset reverted) |
 | ENV, FX, LFO, GLO | jump to ENV, REVERB, LFO / LFO 2, MIX / GLOBAL / MIDI |
 | REC | FREEZE the vocoder's shape |
 | SEQ, ARP | hold; the arpeggiator (held: its page; with PRESETS: the tempo) |
 | PLAY | the transport (MIDI Start, clock, Stop) |
-| EDIT, SAVE | the dropout counters to zero; store every setting |
+| PRESETS | the carrier presets: F1..F16, U01..U32 (with ARP held: the tempo) |
+| EDIT, SAVE | the dropout counters to zero; SAVE tapped: store a carrier preset (slot, name), held: store every setting |
 | MASTER | the speaker and headphone level |
 
 ## A USB microphone

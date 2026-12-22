@@ -56,6 +56,16 @@ static void tap(uint32_t b)
     host_frame();
 }
 
+static void save_all(void)                       /* SAVE held (1.6): every setting stored (a tap: the preset screen) */
+{
+    uint32_t t0 = fm1_ms;
+    host_press(B_SAVE, 1);
+    while (fm1_ms - t0 < SAVE_HOLD_MS + 50u)
+        host_frame();
+    host_press(B_SAVE, 0);
+    host_frame();
+}
+
 static void run(uint32_t total)                  /* audio and frames: a frame every ~16 ms of audio */
 {
     uint32_t b = 0;
@@ -790,7 +800,7 @@ static void mic(void)
         printf("  (%u, the last: %s)\n", host_clipped, host_clip_what);
     mic_sim.present = 1;
     host_nor_erase();
-    tap(B_SAVE);
+    save_all();
     power_cycle();
     check("USB MIC is not kept: COMPUTER after a power cycle (the update path always there)",
           ui.saved == 0 && prm[P_USBM] == 0u && !mic_on());
@@ -894,7 +904,7 @@ static void panel_pages(void)
 
     /* the settings record */
     host_nor_erase();
-    tap(B_SAVE);
+    save_all();
     check("SAVE: stored, shown", ui.saved == 1 && !strcmp(ui.msg, "SAVED: EVERY SETTING"));
     power_cycle();
     check("power-on: the saved settings back", prm[P_RES] == 75u && prm[P_COARSE] == 48u && prm[P_CUT] == 0u &&
@@ -941,7 +951,7 @@ static void panel_pages(void)
         check("a v0.3 record: CUTOFF 1.00 (open) -> FILTER OFF", prm[P_CUT] == 50u);
     }
     flash_ok = 0;
-    tap(B_SAVE);
+    save_all();
     check("no flash: SAVE FAILED", ui.saved == -1 && !strcmp(ui.msg, "SAVE FAILED"));
     flash_ok = 1;
     host_nor_erase();
@@ -1235,7 +1245,7 @@ static void reader(void)
     sr_heard(said, sizeof said, &fl);
     printf("  (a page: \"%s\")\n", said);
     check("a page: its name and values in full words",
-          !strcmp(said, "filter page. filter off, key track 0 percent, envelope 0.00, L F O 0.00"));
+          !strcmp(said, "filter page. factory 1, classic. filter off, key track 0 percent, envelope 0.00, L F O 0.00"));
     set_page(PG_OSC2);
     frames(20);
     sr_heard(said, sizeof said, 0);
@@ -1257,7 +1267,7 @@ static void reader(void)
     sr_heard(said, sizeof said, 0);
     check("a button: \"freeze on, the shape held\"", !strcmp(said, "freeze on, the shape held"));
     flash_ok = 0;
-    tap(B_SAVE);
+    save_all();
     frames(2);
     sr_heard(said, sizeof said, &fl);
     flash_ok = 1;
@@ -1290,7 +1300,7 @@ static void reader(void)
     {   /* 1.3: the new algorithms' names and knobs in words (VOCODER on LPC, PSOLA, HARMONIZE; the status) */
         static const struct { uint8_t al; const char *say; } A13[] = {
             {AL_RINGSINE, "algorithm ring sine"}, {AL_LPC, "algorithm L P C"}, {AL_LPC, "order 16"}, {AL_PSOLA, "P S O L A"},
-            {AL_PSOLA, "grain 1.9 periods"}, {AL_HARMONIZE, "window 80 milliseconds"}, {AL_COMB, "feedback 0.50"}};
+            {AL_PSOLA, "grain 1.9 periods"}, {AL_HARMONIZE, "window 80 milliseconds"}, {AL_COMB, "resonance 0.50"}};
         uint32_t i, ok = 1, keep = prm[P_ALGO];
         set_page(PG_VOC);
         for (i = 0; i < sizeof A13 / sizeof A13[0]; i++) {
@@ -1304,7 +1314,7 @@ static void reader(void)
                 ok = 0, printf("  (missing \"%s\" in \"%s\")\n", A13[i].say, d);
         }
         prm[P_ALGO] = (uint8_t)keep;
-        check("screen reader: RINGSINE, LPC, PSOLA, HARMONIZE, COMB's FEEDBACK in words", ok);
+        check("screen reader: RINGSINE, LPC, PSOLA, HARMONIZE, COMB's RES in words", ok);
     }
     host_sx_out_len = 0;
     frames(400);                                 /* 6.4 s without a HELLO: the reader is gone */
@@ -1404,7 +1414,7 @@ static void algorithms(void)
     check("  HOME again: VOCODER", ui.page == PG_VOC);
     prm[P_ALGO] = 4;
     host_nor_erase();
-    tap(B_SAVE);
+    save_all();
     power_cycle();
     check("SAVE keeps the algorithm (EMS after a power cycle)", prm[P_ALGO] == 4u);
     check("  and the slew (ATTACK 0.5 MS, RELEASE 5.00 S)", prm[P_VATK] == 0u && prm[P_VREL] == 100u);
@@ -1453,6 +1463,302 @@ static void feed_noise(uint32_t blocks, int16_t amp)   /* the voice: white noise
     memcpy(buf, keep, sizeof keep);
 }
 
+/* a sung vowel for the levels: a 150 Hz pulse train (5 Hz vibrato, +-1 %) through three formants (two-pole
+ * resonators), "ah" (700, 1220, 2600 Hz) and "ee" (300, 2300, 3000) by turns, half a second each, ~-16 dBFS RMS; k: its
+ * sample index (0 starts it over, the same for every algorithm and note) */
+static int16_t sing(uint32_t k)
+{
+    static double ph, y[3][2];
+    static const double F[2][3] = {{700, 1220, 2600}, {300, 2300, 3000}}, G[3] = {1.0, 0.5, 0.25};
+    double t = k / (double)FS, x, out = 0;
+    uint32_t j, v = (k / (FS / 2u)) & 1u;
+    if (!k)
+        ph = 0, memset(y, 0, sizeof y);
+    ph += 150.0 * (1.0 + 0.01 * sin(2 * M_PI * 5.0 * t)) / FS;
+    x = 0;
+    if (ph >= 1.0)
+        ph -= 1.0, x = 1.0;                      /* (one pulse a period) */
+    for (j = 0; j < 3; j++) {
+        double r = exp(-M_PI * 80.0 / FS), c = 2 * r * cos(2 * M_PI * F[v][j] / FS), o = x * (1 - r) + c * y[j][0] - r * r * y[j][1];
+        y[j][1] = y[j][0], y[j][0] = o;
+        out += G[j] * o;
+    }
+    out *= 110000.0;
+    return (int16_t)(out > 32767 ? 32767 : out < -32767 ? -32767 : out);
+}
+
+/* every algorithm's level against MOOG's through the whole chain (1.6; the author: "level all of them"): the FM-1's
+ * own synth at its power-on defaults as the carrier, the sung vowels above, the reverb off; one note at a time, six
+ * across the keys (C3 F3 C4 G4 C5 G5: each vocoder's bands catch the synth's harmonics differently from note to note,
+ * up to ~8 dB), their levels in dB averaged. SND_LEVEL (sound.c) and the resynthesis trims (resyn.c) keep each
+ * algorithm's average within 1 dB of MOOG's */
+#define LV_NOTES 6u
+static void levels(void)
+{
+    static const uint8_t OCT[LV_NOTES] = {2, 3, 3, 3, 3, 3}, BIT[LV_NOTES] = {7, 0, 7, 14, 19, 26};
+    static const char *const NN[LV_NOTES] = {"C3", "F3", "C4", "G4", "C5", "G5"};
+    double db[ALGO_MAX + 1u][LV_NOTES], avg[ALGO_MAX + 1u], worst = 0;
+    char what[220];
+    uint32_t a, b, i, k, nt;
+    int len = 0;
+    power_cycle();
+    host_adc[FM1_ADC_MASTER] = 1023;
+    sim.on = 0;
+    prm[P_RVMIX] = 0;
+    for (a = 0; a <= ALGO_MAX; a++) {
+        prm[P_ALGO] = (uint8_t)a;
+        avg[a] = 0;
+        for (nt = 0; nt < LV_NOTES; nt++) {
+            int16_t p[2u * CTL];
+            double e = 0;
+            uint32_t n = 0;
+            fm1_in.notes = 0;
+            run(FS / 8u);                        /* (the last note released) */
+            prm[P_OCT] = OCT[nt];
+            fm1_in.notes = 1u << BIT[nt];
+            run(FS / 8u);                        /* (its attack) */
+            for (k = 0, b = 0; k < 5u * FS / 4u; b++) {   /* 0.25 s in, then 1 s measured: half "ah", half "ee" */
+                for (i = 0; i < CTL; i++, k++)
+                    p[2u * i] = p[2u * i + 1u] = sing(k);
+                uac_out_packet(p, CTL);
+                host_render(buf, CTL);
+                if (k > FS / 4u)
+                    for (i = 0; i < 2u * CTL; i++)
+                        e += (double)buf[i] * buf[i], n++;
+            }
+            db[a][nt] = 20 * log10(sqrt(e / n) / 32768 + 1e-9);
+            avg[a] += db[a][nt] / LV_NOTES;
+        }
+    }
+    fm1_in.notes = 0;
+    prm[P_OCT] = 3;
+    printf("  level by note, dBFS RMS: ");
+    for (nt = 0; nt < LV_NOTES; nt++)
+        printf("%6s", NN[nt]);
+    printf("\n");
+    for (a = 0; a <= ALGO_MAX; a++) {
+        printf("  %-24s", ALGO_N[a]);
+        for (nt = 0; nt < LV_NOTES; nt++)
+            printf("%6.1f", db[a][nt]);
+        printf("\n");
+    }
+    for (a = 1; a <= ALGO_MAX; a++) {
+        double r = avg[a] - avg[0];
+        worst = fabs(r) > fabs(worst) ? r : worst;
+        len += snprintf(what + len, sizeof what - (size_t)len, "%s%s %+.1f", a == 1 ? "" : " ", ALGO_N[a], r);
+    }
+    printf("  levels against MOOG's (dB): %s\n", what);
+    snprintf(what, sizeof what, "levels: all thirteen within 1 dB of MOOG on average (worst %+.1f; the synth, sung vowels, "
+             "six notes)", worst);
+    check(what, fabs(worst) < 1.0);
+    prm[P_ALGO] = 0;
+}
+
+/* carrier presets (1.6, presets.c): PRESETS, the "*", revert, the SAVE screen, a power cycle, SAVE held, Program
+ * Change in and out, a record from before 1.6, the screen reader */
+static uint32_t pc_out(void)                     /* the last Program Change sent since the last call (0x100: none) */
+{
+    uint32_t pkt, got = 0x100u;
+    while (host_midi_out(&pkt))
+        if (((pkt >> 8) & 0xF0u) == 0xC0u)
+            got = (pkt >> 16) & 0x7Fu;
+    return got;
+}
+
+static int matches(uint32_t index)               /* the synth's parameters are that preset's */
+{
+    uint32_t i;
+    for (i = 0; i < NCAR; i++)
+        if (prm[CAR[i]] != preset_at(index)->p[i])
+            return 0;
+    return 1;
+}
+
+static void presets(void)
+{
+    char b[48], said[2048];
+    uint32_t i, ok = 1, t0;
+    host_nor_erase();
+    power_cycle();
+    run(CTL * 8u);
+    pc_out();
+    for (i = 0; i < NFACT; i++) {                /* the factory sounds: within every range, names that fit */
+        preset_t p = FACTORY[i];
+        preset_check(&p, NCAR);
+        ok &= !memcmp(&p, &FACTORY[i], sizeof p) && strlen(FACTORY[i].name) <= NAME_EDIT;
+    }
+    check("presets: 16 factory sounds, every value in range, names of 10 at most", ok);
+    check("power-on (nothing stored): F1 CLASSIC, the synth's defaults, not edited", preset_cur() == 0u && matches(0) &&
+          !preset_edited() && !strcmp(FACTORY[0].name, "CLASSIC"));
+    for (i = 0, ok = 1; i < NUSER; i++)
+        ok &= !strcmp(user[i].name, "INIT") && !memcmp(user[i].p, INIT_SOUND.p, sizeof INIT_SOUND.p);
+    check("  the 32 user slots: INIT", ok);
+    /* PRESETS: loads as it turns; the vocoder and everything else stay */
+    prm[P_ALGO] = 3, prm[P_RES] = 77, prm[P_RVMIX] = 33, prm[P_ARPRATE] = 4, prm[P_LVOC] = 80;
+    set_page(PG_OSC1);
+    host_turn(EN_PRESET, 2);
+    frames(2);
+    run(CTL * 8u);
+    check("PRESETS +2: F3 CHOIR, its sound, a Program Change 2 out", preset_cur() == 2u && matches(2) &&
+          !strcmp(ui.msg, "F3 CHOIR") && pc_out() == 2u);
+    check("  the vocoder, reverb, arp and mix untouched", prm[P_ALGO] == 3u && prm[P_RES] == 77u && prm[P_RVMIX] == 33u &&
+          prm[P_ARPRATE] == 4u && prm[P_LVOC] == 80u);
+    b[0] = 0;
+    pname_text(b);
+    check("  the synth pages show it: \"F3  CHOIR\"", !strcmp(b, "F3  CHOIR"));
+    ui.drawn_page = 0xFF;
+    frames(1);
+    host_png("build/shots/preset_osc1.png");
+    host_turn(EN_K1, 5);                         /* OSC 1 WAVE turned: edited */
+    frames(2);
+    b[0] = 0;
+    pname_text(b);
+    check("a knob turned: edited (\"F3  CHOIR *\")", preset_edited() && !strcmp(b, "F3  CHOIR *"));
+    host_turn(EN_PRESET, -100);
+    frames(2);
+    check("PRESETS to the start: F1, no wrap", preset_cur() == 0u && matches(0));
+    host_turn(EN_PRESET, 100);
+    frames(2);
+    check("  to the end: U32", preset_cur() == NPRESETS - 1u && !strcmp(ui.msg, "U32 INIT"));
+    host_turn(EN_PRESET, -(int32_t)(NPRESETS - 1u - 4u));   /* F5 BRASS */
+    frames(2);
+    /* revert: HOME held (after the power-on window) */
+    host_turn(EN_K2, -7);                        /* (OSC 1 SHAPE) */
+    frames(200);                                 /* (3.2 s: past the window) */
+    set_page(PG_FILT);
+    t0 = fm1_ms;
+    host_press(B_HOME, 1);
+    while (fm1_ms - t0 < REVERT_MS + 50u)
+        host_frame();
+    host_press(B_HOME, 0);
+    frames(2);
+    check("HOME held: reverted to F5 BRASS, the page kept", preset_cur() == 4u && matches(4) && !preset_edited() &&
+          ui.page == PG_FILT && !strcmp(ui.msg, "REVERTED: F5 BRASS"));
+    /* the SAVE screen: a tap opens it */
+    host_turn(EN_K1, -10);                       /* (FILTER: an edit to keep) */
+    frames(2);
+    tap(B_SAVE);
+    check("SAVE tapped: the SAVE screen (U01, the current sound, its preset's name)", ui.saving && ui.save_slot == 0u &&
+          ui.save_src == 0u && !strncmp(ui.nm, "BRASS     ", NAME_EDIT));
+    ui.drawn_page = 0xFF;
+    frames(1);
+    host_png("build/shots/preset_save.png");
+    host_turn(EN_PRESET, 2);                     /* U03 */
+    host_turn(EN_K3, 2);                         /* the second word: CHOIR */
+    frames(2);
+    host_turn(EN_K1, 6);                         /* the cursor to the 7th cell */
+    host_turn(EN_K2, 2);                         /* space -> A -> B */
+    frames(2);
+    check("  PRESETS the slot, KNOB 3 a word, KNOB 1 / 2 a letter: U03 \"CHOIR B\"", ui.save_slot == 2u &&
+          !strncmp(ui.nm, "CHOIR B   ", NAME_EDIT));
+    tap(B_SAVE);
+    check("SAVE: stored in U03, the sound now from it", !ui.saving && !strcmp(user[2].name, "CHOIR B") &&
+          preset_cur() == NFACT + 2u && !preset_edited() && !strcmp(ui.msg, "SAVED U03 CHOIR B"));
+    {   /* the stored sound is the one that was playing */
+        preset_t now;
+        preset_take(&now);
+        check("  with the edited sound", !memcmp(now.p, user[2].p, sizeof now.p) && user[2].p[7] == FACTORY[4].p[7] - 10u);
+    }
+    /* cancel: any other button */
+    tap(B_SAVE);
+    host_turn(EN_K4, 1);
+    frames(2);
+    i = vc.freeze;
+    tap(B_REC);
+    check("another button cancels: nothing stored, the button not acted on", !ui.saving && !strcmp(user[2].name, "CHOIR B") &&
+          vc.freeze == i && !strcmp(ui.msg, "SAVE CANCELLED"));
+    /* a factory sound into a slot, then INIT clearing it: the sound playing stays */
+    tap(B_SAVE);
+    host_turn(EN_PRESET, 2);                     /* U05 (it opens on U03, where the sound came from) */
+    host_turn(EN_ALGO, 9);                       /* F9 DARK */
+    frames(2);
+    check("  ALGORITHM: what to store (F9 DARK, its name)", ui.save_src == 9u && !strncmp(ui.nm, "DARK      ", NAME_EDIT));
+    tap(B_SAVE);
+    check("  stored: U05 = DARK, the sound playing still U03's", !strcmp(user[4].name, "DARK") &&
+          !memcmp(user[4].p, FACTORY[8].p, sizeof user[4].p) && preset_cur() == NFACT + 2u &&
+          !strcmp(ui.msg, "U05 = DARK"));
+    tap(B_SAVE);
+    host_turn(EN_PRESET, 2);
+    host_turn(EN_ALGO, 40);                      /* to INIT */
+    frames(2);
+    tap(B_SAVE);
+    check("  INIT clears a slot (U05 CLEARED)", !strcmp(user[4].name, "INIT") && !strcmp(ui.msg, "U05 CLEARED"));
+    /* the user slots survive a power cycle (no SAVE held: they are stored at once) */
+    power_cycle();
+    run(CTL * 8u);
+    pc_out();
+    check("power cycle: U03 CHOIR B still there; the settings (not saved) back to F1", !strcmp(user[2].name, "CHOIR B") &&
+          preset_cur() == 0u);
+    host_midi(0xC0, 18, 0);                      /* Program Change 18: U03 */
+    run(CTL * 8u);
+    frames(2);
+    run(CTL * 8u);
+    check("Program Change 18 in: U03, not echoed", preset_cur() == NFACT + 2u && matches(NFACT + 2u) && pc_out() == 0x100u);
+    host_midi(0xC0, 100, 0);
+    run(CTL * 8u);
+    frames(2);
+    check("  Program Change 100: none (U03 stays)", preset_cur() == NFACT + 2u);
+    /* SAVE held: every setting, the preset and its edits with them */
+    set_page(PG_ENV);
+    host_turn(EN_K4, 9);                         /* RELEASE: edited */
+    frames(2);
+    save_all();
+    check("SAVE held: every setting (not the SAVE screen)", !ui.saving && !strcmp(ui.msg, "SAVED: EVERY SETTING"));
+    power_cycle();
+    check("  power-on: U03, edited as it was", preset_cur() == NFACT + 2u && preset_edited());
+    /* the screen reader: the preset on the synth pages, the SAVE screen */
+    {
+        uint32_t fl;
+        static const uint8_t HELLO[4] = {0x7D, 0x53, 0x52, 1};
+        host_sysex_in(HELLO, sizeof HELLO);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+        set_page(PG_OSC2);
+        frames(20);
+        sr_heard(said, sizeof said, &fl);
+        printf("  (a synth page: \"%s\")\n", said);
+        check("screen reader: a synth page says its preset (user 3, choir b, edited)",
+              !strncmp(said, "oscillator 2 page. user 3, choir b, edited.", 43));
+        tap(B_SAVE);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+        printf("  (the SAVE screen: \"%.80s...\")\n", said);
+        check("  the SAVE screen when it opens: the slot, the source, the name", strstr(said, "save to user 3, now holding choir b") &&
+              strstr(said, "from the current sound") && strstr(said, "name choir b"));
+        host_turn(EN_PRESET, 1);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+        check("  a slot turned: \"save to user 4, now holding init\"", !strcmp(said, "save to user 4, now holding init"));
+        host_turn(EN_K1, 1);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+        check("  the cursor: \"position 2, h\"", !strcmp(said, "position 2, h"));
+        tap(B_HOME);
+        frames(20);
+        sr_heard(said, sizeof said, 0);
+        check("  cancelled: said", strstr(said, "save cancelled") != 0);
+    }
+    /* a settings record from before 1.6 (no P_PRESET): F1 if the sound is F1's, else NEW */
+    {
+        uint8_t r[1 + NPRM];
+        prm_defaults();
+        r[0] = DATA_VER;
+        memcpy(r + 1, prm, NPRM);
+        r[1 + P_W1] = 100;                       /* (not F1's) */
+        store_save(0, APP_ID, r, 1 + P_PRESET);
+        power_cycle();
+        check("a record from before 1.6, an edited sound: NEW", preset_cur() == PRESET_NEW && prm[P_W1] == 100u);
+        b[0] = 0;
+        pname_text(b);
+        check("  shown \"NEW  SOUND\"", !strcmp(b, "NEW  SOUND"));
+        host_turn(EN_PRESET, 1);
+        frames(2);
+        check("  PRESETS from NEW: F1", preset_cur() == 0u);
+    }
+    host_nor_erase();
+    power_cycle();
+}
+
 static void ring_comb(void)
 {
     uint32_t i;
@@ -1484,16 +1790,30 @@ static void ring_comb(void)
     check("COMB: no note, the voice in: nothing out (the carrier disengaged)", peak(buf, 8192, 2) == 0);
     prm[P_RES] = 95;
     fm1_in.notes = 1u << 4;
-    feed_noise(900, 8000);                       /* (the last 8192 frames of it in buf) */
+    feed_noise(900, 1500);                       /* (the last 8192 frames of it in buf; quiet: COMB levelled on sung
+                                                  * vowels rings white noise far louder, into the soft clip) */
     h1 = buf_tone(8192, 220.0) + buf_tone(8192, 440.0) + buf_tone(8192, 660.0);
     mid = buf_tone(8192, 330.0) + buf_tone(8192, 550.0) + buf_tone(8192, 770.0);
     {
         char what[96];
-        snprintf(what, sizeof what, "COMB A3, FEEDBACK 0.95: noise rings at 220 Hz's harmonics (%.0f dB over between)",
+        snprintf(what, sizeof what, "COMB A3, RES 0.95: noise rings at 220 Hz's harmonics (%.0f dB over between)",
                  20 * log10(h1 / (mid + 1e-12)));
         check(what, h1 > mid * 5.0);
     }
-    check("  RES is FEEDBACK on COMB", !strcmp(prm_label(P_RES), "FEEDBACK"));
+    {   /* RES stays RES on COMB (1.6), the feedback its fourth root x 0.999: 0.84 at 0.50 */
+        syn_set_t st;
+        prm[P_RES] = 50;
+        syn_settings(&st, CTL);
+        check("  RES is RES on COMB; 0.50 is feedback 0.84 (0.999 x its fourth root)", !strcmp(prm_label(P_RES), "RES") &&
+              fabsf(st.fb - 0.840f) < 0.002f);
+        prm[P_RES] = 100;
+        syn_settings(&st, CTL);
+        check("  RES 1.00: feedback 0.999", fabsf(st.fb - 0.999f) < 0.0005f);
+        prm[P_RES] = 0;
+        syn_settings(&st, CTL);
+        check("  RES 0: no feedback", st.fb == 0.0f);
+        prm[P_RES] = 50;
+    }
     /* COMB's level against MOOG's: a C4 held, a noise voice, RES 0.5 and 1.0 (feedback 0.999: no blowing up) */
     {
         double moog, comb, top;
@@ -1503,6 +1823,7 @@ static void ring_comb(void)
         fm1_in.notes = 1u << 7;                  /* C4 */
         sim.on = 1;                              /* (the simulated voice: harmonic, as a singer's) */
         prm[P_ALGO] = 0;
+        run(FS);                                 /* (the stream from feed_noise gone, the voice's level settled first) */
         run(FS / 2u);
         host_render(buf, 8192);
         moog = (double)rms_q15(buf, 8192);
@@ -1519,7 +1840,7 @@ static void ring_comb(void)
             finite &= buf[j] > -40000 && buf[j] < 40000;
         snprintf(what, sizeof what, "COMB: level against MOOG's %+.1f dB at RES 0.5, %+.1f at 1.0 (feedback 0.999)",
                  20 * log10(comb / moog), 20 * log10(top / moog));
-        check(what, comb > moog * 1.6 && comb < moog * 5.0 && top > moog * 0.1 && finite);
+        check(what, comb > moog * 0.5 && comb < moog * 4.0 && top > moog * 0.05 && finite);   /* (its level: levels()) */
         prm[P_RES] = 50;
     }
     fm1_in.notes = 0;
@@ -1863,7 +2184,7 @@ static void screen_out(void)
     check("  KNOB 4 turns it on again", prm[P_SCROUT] == 1u && so_on);
 
     host_nor_erase();                            /* SAVE keeps it (as every setting) */
-    tap(B_SAVE);
+    save_all();
     power_cycle();
     frames(2);
     check("SCREEN OUT: kept by SAVE, back at power-on", ui.saved == 0 && prm[P_SCROUT] == 1u && so_on);
@@ -1888,6 +2209,8 @@ int main(void)
     mic();
     algorithms();
     ring_comb();
+    levels();
+    presets();
     panel_pages();
     screen_out();
     puts(failed ? "APP TEST FAILED" : "app test passed");

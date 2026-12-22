@@ -65,6 +65,7 @@ static struct {
     float vib_now, vca_now;      /* this block's vibrato (a pitch ratio) and LFO level (VCA): resyn.c's notes */
     volatile uint8_t stop_req;   /* app_audio_stop: every voice silent and forgotten */
     volatile uint8_t sounding;   /* voices with an envelope (the screen) */
+    volatile uint8_t pc_req;     /* a Program Change in: 1 + its program, for the main loop (ui.c: a carrier preset) */
     volatile uint32_t lit;       /* the note keys that sound (their LEDs) */
 } syn = {.rng = 0x2545F491u};
 
@@ -216,6 +217,8 @@ static __attribute__((noinline)) void syn_midi(uint32_t pkt)
         syn.midiset[d1 >> 5] &= ~(1u << (d1 & 31u));
     else if (st == 0xB0u)
         syn_cc(d1, d2);
+    else if (st == 0xC0u)                        /* a carrier preset (presets.c), loaded by the main loop */
+        syn.pc_req = (uint8_t)(d1 + 1u);
 }
 
 static __attribute__((noinline)) void syn_keys(uint32_t keys)  /* the keys' edges -> keyset (the octave at the press) */
@@ -523,7 +526,11 @@ static FM1_FPU void syn_settings(syn_set_t *s, uint32_t n)
              algo_now() >= AL_LPC ? SRC_NONE : SRC_OSC;
     syn.vib_now = s->vib;
     syn.vca_now = 1.0f - s->vca + s->vca * 0.5f * (s->lfo + 1.0f);
-    s->fb = 0.00999f * (float)(prm[P_RES] > 100u ? 100u : prm[P_RES]);   /* COMB: RES is the feedback, 0 .. 0.999 */
+    {   /* COMB: RES is the feedback, 0.999 x its fourth root (1.6; the author: "logarithmic scaling so that it
+         * resonates faster ... if the knob reads 0.5, it should probably be 0.84"): 0.25 -> 0.71, 0.5 -> 0.84, 1 -> 0.999 */
+        float r = 0.01f * (float)(prm[P_RES] > 100u ? 100u : prm[P_RES]);
+        s->fb = 0.999f * vc_sqrt(vc_sqrt(r));
+    }
     s->noise = 0.01f * (float)prm[P_NOISE];      /* COMB: NOISE into the combs, following the voice's level */
 }
 

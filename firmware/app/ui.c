@@ -8,8 +8,11 @@
  * SELECT turns the pages, HOME back to VOCODER; ENV, FX (REVERB) jump to theirs, LFO to LFO / LFO 2, GLO to MIX /
  * GLOBAL / MIDI, ARP held to ARP; PLAY the transport
  * (and with ARP held, PRESETS sets the tempo). ARP tap: the arp on / off; SEQ: hold; REC: the freeze; OCT- / OCT+;
- * EDIT: the counters; SAVE: every setting stored (data.c); HOME held in the first seconds after power-on: USB MIDI
- * only. MASTER: the internal output's level.
+ * EDIT: the counters; MASTER: the internal output's level. HOME held in the first seconds after power-on: USB MIDI
+ * only; later: the carrier preset reverted.
+ * Carrier presets (1.6, presets.c): PRESETS browses F1..F16, U01..U32 (loads on turning; the synth pages show the
+ * preset under the top bar, "*" when edited); a tap on SAVE opens the SAVE screen (PRESETS the slot, ALGORITHM what to
+ * store, KNOB 1..4 the name, SAVE stores, any other button cancels); SAVE held stores every setting (data.c).
  * Lazy drawing, by rows: a row is drawn when its signature changes, every row when the page changes or app_redraw. */
 #define PAL_ICE 3u               /* tools/gen_ui_palettes.py PALETTES: GREY GREEN AMBER ICE .. (ids are append-only) */
 #define TOP_H 26
@@ -26,6 +29,16 @@
 #define ARP_HOLD_MS 500u         /* ARP held this long: its page (a shorter press toggles the arp) */
 #define ROW_Y 28                 /* the parameter pages' four rows: from here, 37 px each */
 #define ROW_H 37
+#define SROW_Y 44                /* the synth pages: the preset's name (28 .. 44), then the four rows, 34 px each */
+#define SROW_H 34
+#define SAVE_HOLD_MS 1000u       /* SAVE held this long: every setting stored (a tap: the preset SAVE screen) */
+#define REVERT_MS 700u           /* HOME held this long (after the power-on window): the preset reverted */
+#define SAVE_SCREEN 0xFEu        /* ui.drawn_page for the SAVE screen */
+#define SRC_INIT (NFACT + 1u)    /* ui.save_src: 0 the current sound, 1..NFACT a factory sound, SRC_INIT INIT (clear) */
+static const char NAME_CHARS[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-.";
+static const char *const NAME_WORDS[] = {"STRINGS", "CHOIR", "PAD", "BRASS", "ROBOT", "BUZZ", "BASS", "LEAD", "PLUCK",
+                                         "SWELL", "DRONE", "VOICE", "MY SOUND"};
+#define NWORDS (sizeof NAME_WORDS / sizeof NAME_WORDS[0])
 
 typedef struct {
     uint8_t y, h;
@@ -50,7 +63,17 @@ static struct {
     uint8_t band_h[VPUB];
     uint32_t overlaps;
     uint32_t drops_base;         /* the producer's dropouts when EDIT was pressed */
+    /* carrier presets (1.6) */
+    uint8_t saving;              /* the SAVE screen is up */
+    uint8_t save_slot;           /* 0..31: U01..U32 */
+    uint8_t save_src;            /* what SAVE stores (SRC_INIT) */
+    char nm[NAME_EDIT + 1u];     /* the name being edited, space-padded */
+    uint8_t nm_cur, nm_word;     /* the cursor; the last word KNOB 3 gave (NWORDS: none yet) */
+    uint8_t save_down, save_long, home_long, home_prev;
+    uint32_t save_t0;
 } ui = {.drawn_page = 0xFF};
+
+static int syn_page(uint32_t p) { return p >= PG_OSC1 && p <= PG_LFO2; }   /* the carrier's pages: the preset shown */
 
 /* ------------------------------------------------------------ helpers --- */
 static uint32_t sig_mix(uint32_t h, uint32_t v) { return (h ^ v) * 16777619u; }
@@ -278,10 +301,11 @@ static void draw_top(uint32_t a)
 }
 
 #define HINT_NAV "SELECT: PAGES \xB7 HOME: VOCODER"
+#define HINT_SND "PRESETS: SOUNDS \xB7 SAVE: STORE ONE"
 static const char *const HINT[NPAGES] = {
-    "ALGORITHM \xB7 HOME AGAIN: VOCODER 2", "HOME AGAIN: VOCODER \xB7 REC FREEZE", HINT_NAV, HINT_NAV, HINT_NAV, HINT_NAV, "LFO AGAIN: LFO 2 (SYNC)",
+    "ALGORITHM \xB7 HOME AGAIN: VOCODER 2", "HOME AGAIN: VOCODER \xB7 REC FREEZE", HINT_SND, HINT_SND, HINT_SND, HINT_SND, "LFO AGAIN: LFO 2 (SYNC)",
     "LFO AGAIN: LFO \xB7 PLAY: TRANSPORT", "ARP TAP: ON / OFF \xB7 ARP + PRESETS: TEMPO", HINT_NAV, "GLO AGAIN: GLOBAL",
-    "GLO AGAIN: MIDI \xB7 SAVE: STORE ALL", "PLAY: START / STOP \xB7 GLO AGAIN: MIX"};
+    "GLO AGAIN: MIDI \xB7 SAVE HELD: STORE ALL", "PLAY: START / STOP \xB7 GLO AGAIN: MIX"};
 
 static uint32_t sig_foot(uint32_t a)
 {
@@ -339,23 +363,48 @@ static void draw_status(uint32_t a)              /* FREEZE, HOLD, ARP, the voice
     cv_blit(0, 180);
 }
 
-static uint32_t sig_load(uint32_t a)
+static void load_preset_text(char *b)           /* the load row's preset: "F3 CHOIR *" */
 {
-    (void)a;
-    return sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, cpu_pct()), voc_pct()), (uint32_t)ui.px[PK_OUT]),
-                   (uint32_t)ui.hold[PK_OUT] << 8 | ui.hot[PK_OUT]);
+    char l[4];
+    uint32_t i = preset_cur();
+    preset_label(l, i);
+    b = cat(cat(cat(b, l), " "), i < NPRESETS ? preset_at(i)->name : "SOUND");
+    if (preset_edited())
+        cat(b, " *");
 }
 
-static void draw_load(uint32_t a)                /* CPU (the audio ISR), VOC (the vocoder), the output's meter */
+static uint32_t sig_load(uint32_t a)
 {
-    char b[16];
-    int32_t x0 = 156, w = 76, px, hd;
+    char b[24];
+    uint32_t h, i;
+    (void)a;
+    h = sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, cpu_pct()), voc_pct()), (uint32_t)ui.px[PK_OUT]),
+                (uint32_t)ui.hold[PK_OUT] << 8 | ui.hot[PK_OUT]);
+    b[0] = 0;
+    load_preset_text(b);
+    for (i = 0; b[i]; i++)
+        h = sig_mix(h, (uint8_t)b[i]);
+    return h;
+}
+
+/* CPU / VOC (the audio ISR, the vocoder's share), the carrier preset in the middle (1.6; the author: "CPU/VOC 19%/13%
+ * to save a little space and the PRESET name is in the center of that row, with the output meter shortened"), the
+ * output's meter */
+static void draw_load(uint32_t a)
+{
+    char b[24];
+    int32_t x0 = 192, w = 40, px, hd, l, r, tw;
     (void)a;
     cv_begin(240, 17, T_BG);
-    cat(unum(cat(b, "CPU "), cpu_pct()), "%");
-    cv_text(8, CAP_IN(S, 17), &AF_S, b, cpu_pct() > 80u ? T_REC : T_MID);
-    cat(unum(cat(b, "VOC "), voc_pct()), "%");
-    cv_text(76, CAP_IN(S, 17), &AF_S, b, voc_pct() > 80u ? T_REC : T_MID);
+    cat(unum(cat(unum(cat(b, "CPU/VOC "), cpu_pct()), "%/"), voc_pct()), "%");
+    cv_text(8, CAP_IN(S, 17), &AF_S, b, cpu_pct() > 80u || voc_pct() > 80u ? T_REC : T_MID);
+    l = 8 + text_w(&AF_S, b) + 8;                /* the preset: centred between the loads and the meter */
+    r = x0 - 8;
+    b[0] = 0;
+    load_preset_text(b);
+    tw = text_w(&AF_S, b);
+    tw = tw > r - l ? r - l : tw;
+    cv_free_text(l + (r - l - tw) / 2, CAP_IN(S, 17), &AF_S, b, T_THEME, T_BG, r - l);
     px = ui.px[PK_OUT] * w / BAR_W;
     hd = ui.hold[PK_OUT] * w / BAR_W;
     cv_rect(x0, 5, w, 7, T_LINE);
@@ -408,13 +457,14 @@ static uint32_t sig_voice(uint32_t a)
 static void draw_voice(uint32_t a)
 {
     (void)a;
+    int32_t x = 84, w = 228 - x, px = ui.px[PK_MOD] * w / BAR_W, hd = ui.hold[PK_MOD] * w / BAR_W;
     cv_begin(240, 17, T_BG);
-    cv_text(8, CAP_IN(S, 17), &AF_S, "VOICE", T_MID);
-    cv_rect(BAR_X, 5, BAR_W, 7, T_LINE);
-    if (ui.px[PK_MOD])
-        cv_rect(BAR_X, 5, ui.px[PK_MOD], 7, ui.hot[PK_MOD] ? T_REC : T_THEME);
-    if (ui.hold[PK_MOD] > 1)
-        cv_rect(BAR_X + ui.hold[PK_MOD] - 2, 3, 2, 11, ui.hot[PK_MOD] ? T_REC : T_TEXT);
+    cv_text(8, CAP_IN(S, 17), &AF_S, "PROGRAM", T_MID);   /* (VOICE before 1.6: the modulator, as MIX calls it) */
+    cv_rect(x, 5, w, 7, T_LINE);                  /* (past the longer label: the meter scaled to fit) */
+    if (px)
+        cv_rect(x, 5, px, 7, ui.hot[PK_MOD] ? T_REC : T_THEME);
+    if (hd > 1)
+        cv_rect(x + hd - 2, 3, 2, 11, ui.hot[PK_MOD] ? T_REC : T_TEXT);
     cv_blit(0, 47);
 }
 
@@ -501,8 +551,10 @@ static uint32_t sig_prow(uint32_t k)
 static void draw_prow(uint32_t k)                /* a knob's parameter: name, value, a bar */
 {
     uint32_t id = page_knob(ui.page, k);
+    int32_t rh = syn_page(ui.page) ? SROW_H : ROW_H, ry = syn_page(ui.page) ? SROW_Y + (int32_t)k * SROW_H :
+                                                                              ROW_Y + (int32_t)k * ROW_H;
     char b[24];
-    cv_begin(240, ROW_H, T_BG);
+    cv_begin(240, (uint32_t)rh, T_BG);
     if (id != NONE) {
         int32_t span = PRM[id].max - PRM[id].min, w = span ? (int32_t)(prm[id] - PRM[id].min) * 224 / span : 0;
         prm_text(b, id);
@@ -518,7 +570,112 @@ static void draw_prow(uint32_t k)                /* a knob's parameter: name, va
         } else if (w)
             cv_rect(8, 24, w, 6, T_THEME);
     }
-    cv_blit(0, ROW_Y + k * ROW_H);
+    cv_blit(0, ry);
+}
+
+/* the synth pages: the carrier preset under the top bar ("F3  CHOIR *": "*" edited since it was loaded) */
+static void pname_text(char *b)
+{
+    char l[4];
+    uint32_t i = preset_cur();
+    preset_label(l, i);
+    b = cat(cat(cat(b, l), "  "), i < NPRESETS ? preset_at(i)->name : "SOUND");   /* (cat: writes at b, returns the end) */
+    if (preset_edited())
+        cat(b, " *");
+}
+
+static uint32_t sig_pname(uint32_t a)
+{
+    char b[24];
+    uint32_t h = 2166136261u, i;
+    (void)a;
+    b[0] = 0;
+    pname_text(b);
+    for (i = 0; b[i]; i++)
+        h = sig_mix(h, (uint8_t)b[i]);
+    return h;
+}
+
+static void draw_pname(uint32_t a)
+{
+    char b[24];
+    (void)a;
+    b[0] = 0;
+    pname_text(b);
+    cv_begin(240, SROW_Y - ROW_Y, T_BG);
+    cv_text_in(0, CAP_IN(S, SROW_Y - ROW_Y), 240, &AF_S, b, T_THEME, T_BG);
+    cv_blit(0, ROW_Y);
+}
+
+/* ------------------------------------------------------------ the SAVE screen (carrier presets) --- */
+static const preset_t *save_source(void)          /* what SAVE would store */
+{
+    static preset_t now;
+    if (!ui.save_src) {
+        preset_take(&now);
+        return &now;
+    }
+    return ui.save_src <= NFACT ? &FACTORY[ui.save_src - 1u] : &INIT_SOUND;
+}
+
+static void save_source_text(char *b)
+{
+    char l[4];
+    if (!ui.save_src)
+        cat(b, "THE CURRENT SOUND");
+    else if (ui.save_src > NFACT)
+        cat(b, "INIT (CLEAR THE SLOT)");
+    else {
+        preset_label(l, ui.save_src - 1u);
+        cat(cat(cat(b, l), " "), FACTORY[ui.save_src - 1u].name);
+    }
+}
+
+static uint32_t sig_save(void)
+{
+    uint32_t h = sig_mix(sig_mix(sig_mix(sig_mix(2166136261u, ui.save_slot), ui.save_src), ui.nm_cur),
+                         (uint32_t)msg_on() << 1 | ui.msg_warn), i;
+    for (i = 0; ui.nm[i]; i++)
+        h = sig_mix(h, (uint8_t)ui.nm[i]);
+    for (i = 0; user[ui.save_slot].name[i]; i++)
+        h = sig_mix(h, (uint8_t)user[ui.save_slot].name[i]);
+    if (msg_on())
+        for (i = 0; ui.msg[i]; i++)
+            h = sig_mix(h, (uint8_t)ui.msg[i]);
+    return h;
+}
+
+static void draw_save(void)
+{
+    char b[40], l[4];
+    uint32_t i;
+    cv_begin(240, 124, T_BG);
+    cv_text_in(0, 6, 240, &AF_S, "SAVE THE CARRIER PRESET TO", T_MID, T_BG);
+    preset_label(l, NFACT + ui.save_slot);
+    cv_text_in(0, 24, 240, &AF_M, l, T_ACCENT, T_BG);
+    b[0] = 0;
+    cat(cat(b, "NOW: "), user[ui.save_slot].name);
+    cv_text_in(0, 48, 240, &AF_S, b, T_MID, T_BG);
+    b[0] = 0;
+    save_source_text(cat(b, "FROM: "));
+    cv_text_in(0, 66, 240, &AF_S, b, T_TEXT, T_BG);
+    for (i = 0; i < NAME_EDIT; i++) {            /* the name, a cell a character, the cursor under one */
+        char c[2] = {ui.nm[i], 0};
+        int32_t x = 40 + (int32_t)i * 16;        /* 10 cells of 16 px: room for a W */
+        if (c[0] != ' ')
+            cv_text_in(x, 90, 16, &AF_M, c, T_TEXT, T_BG);
+        cv_rect(x + 2, 113, 12, i == ui.nm_cur ? 3 : 1, i == ui.nm_cur ? T_ACCENT : T_LINE);
+    }
+    cv_blit(0, 0);
+    cv_begin(240, 116, T_BG);
+    cv_text_in(0, 6, 240, &AF_S, "K1 CURSOR   K2 LETTER   K3 WORD", T_MID, T_BG);
+    cv_text_in(0, 24, 240, &AF_S, "K4 CLEAR   PRESETS: THE SLOT", T_MID, T_BG);
+    cv_text_in(0, 42, 240, &AF_S, "ALGORITHM: WHAT TO STORE", T_MID, T_BG);
+    cv_text_in(0, 64, 240, &AF_S, "SAVE: STORE \xB7 OTHER BUTTONS: CANCEL", T_TEXT, T_BG);
+    cv_rect(0, 93, 240, 1, T_LINE);
+    if (msg_on())
+        cv_text_in(0, 94 + CAP_IN(S, FOOT_H), 240, &AF_S, ui.msg, ui.msg_warn ? T_ACCENT : T_TEXT, T_BG);
+    cv_blit(0, 124);
 }
 
 static const row_t ROWS_VOC[] = {
@@ -533,11 +690,30 @@ static const row_t ROWS_PRM[] = {
     {180, 19, sig_status, draw_status, 0},     {199, 17, sig_load, draw_load, 0},
     {FOOT_Y, FOOT_H, sig_foot, draw_foot, 0}};
 
+static const row_t ROWS_SYN[] = {             /* the synth pages: the preset's name, rows 3 px shorter */
+    {0, TOP_H, sig_top, draw_top, 0},          {ROW_Y, SROW_Y - ROW_Y, sig_pname, draw_pname, 0},
+    {SROW_Y, SROW_H, sig_prow, draw_prow, 0},  {SROW_Y + SROW_H, SROW_H, sig_prow, draw_prow, 1},
+    {SROW_Y + 2 * SROW_H, SROW_H, sig_prow, draw_prow, 2}, {SROW_Y + 3 * SROW_H, SROW_H, sig_prow, draw_prow, 3},
+    {180, 19, sig_status, draw_status, 0},     {199, 17, sig_load, draw_load, 0},
+    {FOOT_Y, FOOT_H, sig_foot, draw_foot, 0}};
+
 static void ui_draw(void)
 {
-    const row_t *rows = ui.page == PG_VOC ? ROWS_VOC : ROWS_PRM;
-    uint32_t i, n = ui.page == PG_VOC ? sizeof ROWS_VOC / sizeof ROWS_VOC[0] : sizeof ROWS_PRM / sizeof ROWS_PRM[0], s;
-    int all = ui.drawn_page != ui.page;
+    const row_t *rows = ui.page == PG_VOC ? ROWS_VOC : syn_page(ui.page) ? ROWS_SYN : ROWS_PRM;
+    uint32_t i, n = ui.page == PG_VOC ? sizeof ROWS_VOC / sizeof ROWS_VOC[0] :
+                    syn_page(ui.page) ? sizeof ROWS_SYN / sizeof ROWS_SYN[0] : sizeof ROWS_PRM / sizeof ROWS_PRM[0], s;
+    int all;
+    if (ui.saving) {                             /* the SAVE screen: the whole of it */
+        s = sig_save();
+        if (ui.drawn_page != SAVE_SCREEN)
+            lcd_fill(0, 0, 240, 240, T_BG);
+        if (ui.drawn_page != SAVE_SCREEN || s != ui.sig[0])
+            draw_save();
+        ui.drawn_page = SAVE_SCREEN;
+        ui.sig[0] = s;
+        return;
+    }
+    all = ui.drawn_page != ui.page;
     if (all) {
         lcd_fill(0, 0, 240, 240, T_BG);
         ui.drawn_page = ui.page;
@@ -611,11 +787,144 @@ static void prm_turn(uint32_t id, int32_t s)     /* a knob turned on a parameter
     msg(b, 0);
 }
 
+/* ---- carrier presets (presets.c) ---- */
+static void preset_load(uint32_t index, int send)   /* PRESETS, Program Change in (send 0: not echoed) */
+{
+    char b[24], l[4];
+    preset_apply(preset_at(index), index);
+    ui.saved = 0;
+    if (send)                                    /* out as a Program Change (MIDI OUT on) */
+        ccq_push(CCQ_PC | index, 0);
+    preset_label(l, index);
+    cat(cat(cat(b, l), " "), preset_at(index)->name);
+    msg(b, 0);
+}
+
+static void preset_browse(int32_t s)             /* PRESETS: F1..F16, U01..U32, no wrap; from NEW: F1 or U32 */
+{
+    int32_t i = (int32_t)preset_cur();
+    i = i >= (int32_t)NPRESETS ? (s > 0 ? s - 1 : (int32_t)NPRESETS + s) : i + s;
+    i = i < 0 ? 0 : i >= (int32_t)NPRESETS ? (int32_t)NPRESETS - 1 : i;
+    if ((uint32_t)i != preset_cur() || preset_edited())
+        preset_load((uint32_t)i, 1);
+}
+
+static void preset_revert(void)                  /* HOME held: the preset as stored, again */
+{
+    char b[24], l[4];
+    uint32_t i = preset_cur();
+    if (i >= NPRESETS) {
+        msg("NEW SOUND: NOTHING TO REVERT", 0);
+        return;
+    }
+    preset_apply(preset_at(i), i);
+    preset_label(l, i);
+    cat(cat(cat(cat(b, "REVERTED: "), l), " "), preset_at(i)->name);
+    msg(b, 0);
+}
+
+static void name_set(const char *src)            /* the editor's name from a preset's, space-padded */
+{
+    uint32_t i, end = 0;
+    for (i = 0; i < NAME_EDIT; i++) {
+        if (!end && !src[i])                     /* (never read past the terminator) */
+            end = 1;
+        ui.nm[i] = end ? ' ' : src[i];
+    }
+    ui.nm[NAME_EDIT] = 0;
+}
+
+static void save_open(void)
+{
+    uint32_t i = preset_cur();
+    ui.saving = 1;
+    ui.msg_until = fm1_ms;                       /* (the last knob's message: gone) */
+    ui.save_slot = (uint8_t)(i >= NFACT && i < NPRESETS ? i - NFACT : 0u);   /* (from a user slot: that one) */
+    ui.save_src = 0;
+    ui.nm_cur = 0;
+    ui.nm_word = NWORDS;
+    name_set(i < NPRESETS ? preset_at(i)->name : "");
+}
+
+static void save_store(void)
+{
+    preset_t p = *save_source();
+    int32_t k = NAME_EDIT, r;
+    char b[32], l[4];
+    while (k > 0 && ui.nm[k - 1] == ' ')         /* the name, trimmed (all spaces: NO NAME) */
+        k--;
+    memset(p.name, 0, sizeof p.name);
+    memcpy(p.name, ui.nm, (uint32_t)k);
+    if (!k)
+        str_cpy(p.name, "NO NAME", NAME_LEN);
+    user[ui.save_slot] = p;
+    r = presets_save();                          /* (~50 ms: the audio fades out and in around the erase) */
+    preset_label(l, NFACT + ui.save_slot);
+    if (!ui.save_src) {                          /* the current sound: it now comes from that slot */
+        prm[P_PRESET] = (uint8_t)preset_code(NFACT + ui.save_slot);
+        cat(cat(cat(cat(b, "SAVED "), l), " "), p.name);
+    } else if (ui.save_src > NFACT)              /* INIT into the slot; the sound playing stays */
+        cat(cat(b, l), " CLEARED");
+    else
+        cat(cat(cat(b, l), " = "), p.name);
+    ui.saving = 0;
+    msg(r ? "SAVE FAILED" : b, r != 0);
+}
+
+static void save_knobs(void)                     /* the SAVE screen's knobs */
+{
+    int32_t s, k;
+    if ((s = panel_enc(EN_PRESET)) != 0) {
+        k = ui.save_slot + s;
+        ui.save_slot = (uint8_t)(k < 0 ? 0 : k >= (int32_t)NUSER ? NUSER - 1 : k);
+    }
+    if ((s = panel_enc(EN_ALGO)) != 0) {
+        k = ui.save_src + s;
+        ui.save_src = (uint8_t)(k < 0 ? 0 : k > (int32_t)SRC_INIT ? SRC_INIT : k);
+        name_set(save_source()->name[0] ? save_source()->name : "");
+        if (!ui.save_src)                        /* (the current sound: its preset's name) */
+            name_set(preset_cur() < NPRESETS ? preset_at(preset_cur())->name : "");
+        ui.nm_cur = 0;
+    }
+    if ((s = panel_enc(EN_K1)) != 0) {
+        k = ui.nm_cur + s;
+        ui.nm_cur = (uint8_t)(k < 0 ? 0 : k >= (int32_t)NAME_EDIT ? NAME_EDIT - 1 : k);
+    }
+    if ((s = panel_enc(EN_K2)) != 0) {
+        const int32_t n = (int32_t)sizeof NAME_CHARS - 1;
+        int32_t at = 0;
+        while (at < n && NAME_CHARS[at] != ui.nm[ui.nm_cur])
+            at++;
+        at = ((at == n ? 0 : at) + s) % n;
+        ui.nm[ui.nm_cur] = NAME_CHARS[at < 0 ? at + n : at];
+    }
+    if ((s = panel_enc(EN_K3)) != 0) {
+        if (ui.nm_word >= NWORDS)                /* the first turn: the first word (backwards: the last) */
+            k = s > 0 ? s - 1 : (int32_t)NWORDS + s;
+        else
+            k = (int32_t)ui.nm_word + s;
+        k %= (int32_t)NWORDS;
+        k = k < 0 ? k + (int32_t)NWORDS : k;
+        ui.nm_word = (uint8_t)k;
+        name_set(NAME_WORDS[k]);
+        ui.nm_cur = 0;
+    }
+    if (panel_enc(EN_K4)) {
+        name_set("");
+        ui.nm_cur = 0;
+    }
+    panel_enc(EN_SELECT);                        /* (not used here: dropped) */
+}
+
 static void ui_knobs(void)
 {
     static const uint8_t KNOB_ROLE[4] = {EN_K1, EN_K2, EN_K3, EN_K4};
     int32_t s;
     uint32_t k;
+    if (ui.saving) {
+        save_knobs();
+        return;
+    }
     if ((s = panel_enc(EN_SELECT)) != 0)
         set_page((uint32_t)(((int32_t)ui.page + s % (int32_t)NPAGES + (int32_t)NPAGES) % (int32_t)NPAGES));
     for (k = 0; k < 4u; k++) {
@@ -631,7 +940,8 @@ static void ui_knobs(void)
         ui.arp_long = 1;                         /* (this hold was for the tempo: no toggle on release) */
         cat(unum(cat(b, "TEMPO "), prm[P_TEMPO]), " BPM");
         msg(b, 0);
-    }
+    } else if (s)                                /* PRESETS: the carrier presets */
+        preset_browse(s);
     if ((s = panel_enc(EN_ALGO)) != 0)           /* ALGORITHM: the vocoder's (VOCODER's top row shows it) */
         prm_turn(P_ALGO, s);
 }
@@ -641,6 +951,15 @@ static void ui_buttons(void)
     char b[24];
     uint32_t now = fm1_in.buttons, pressed = now & ~ui.last_buttons;
     ui.last_buttons = now;
+    if (ui.saving) {                             /* the SAVE screen: SAVE stores, any other button cancels */
+        if (pressed & panel_mask(B_SAVE))
+            save_store();
+        else if (pressed) {
+            ui.saving = 0;
+            msg("SAVE CANCELLED", 0);
+        }
+        return;
+    }
     if (pressed & panel_mask(B_REC)) {
         vc.freeze = !vc.freeze;
         ccq_push(CC_FREEZE, vc.freeze ? 127u : 0u);
@@ -699,19 +1018,37 @@ static void ui_buttons(void)
         ui.drops_base = drops_prod();
         msg("COUNTERS RESET", 0);
     }
-    if (pressed & panel_mask(B_SAVE)) {          /* ~50 ms: the audio fades out and in around the erase */
+    if (pressed & panel_mask(B_SAVE)) {          /* a tap: the preset SAVE screen; held: every setting */
+        ui.save_down = 1;
+        ui.save_long = 0;
+        ui.save_t0 = fm1_ms;
+    }
+    if (ui.save_down && panel_held(B_SAVE) && !ui.save_long && fm1_ms - ui.save_t0 >= SAVE_HOLD_MS) {
+        ui.save_long = 1;                        /* ~50 ms: the audio fades out and in around the erase */
         ui.saved = data_save() ? -1 : 1;
         msg(ui.saved > 0 ? "SAVED: EVERY SETTING" : "SAVE FAILED", ui.saved < 0);
+    }
+    if (ui.save_down && !panel_held(B_SAVE)) {
+        if (!ui.save_long)
+            save_open();
+        ui.save_down = 0;
     }
     if (pressed & panel_mask(B_HOME)) {          /* VOCODER; on it, VOCODER 2 (the slew); on that, VOCODER */
         ui.home_t0 = fm1_ms;
         ui.home_down = 1;
+        ui.home_long = 0;
+        ui.home_prev = ui.page;
         set_page(ui.page == PG_VOC ? PG_VOC2 : PG_VOC);
     }
     if (!panel_held(B_HOME))
         ui.home_down = 0;
     if (ui.home_down && !rx_midi_only && ui.home_t0 - ui.t0 < SAFE_WINDOW_MS && fm1_ms - ui.home_t0 >= SAFE_HOLD_MS)
         usb_audio_off();
+    else if (ui.home_down && !ui.home_long && ui.home_t0 - ui.t0 >= SAFE_WINDOW_MS && fm1_ms - ui.home_t0 >= REVERT_MS) {
+        ui.home_long = 1;                        /* held: the preset reverted, the page as it was before the press */
+        set_page(ui.home_prev);
+        preset_revert();
+    }
 }
 
 static void ui_meters(void)
@@ -764,6 +1101,12 @@ static void ui_frame(void)
     }
     so_set_on(prm[P_SCROUT]);                    /* GLOBAL's SCREEN OUT: the screen on USB channels 3-4 */
     ui_buttons();
+    if (syn.pc_req) {                            /* a Program Change in: 0..47 a carrier preset (not echoed) */
+        uint32_t pc = syn.pc_req - 1u;
+        syn.pc_req = 0;
+        if (pc < NPRESETS && !ui.saving)
+            preset_load(pc, 0);
+    }
     mic_frame();                                 /* (after the knobs: USB's news follows the knob's own message) */
     ui_meters();
     ui_leds();

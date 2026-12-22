@@ -156,7 +156,7 @@ The author's vocoder, from their Max gen~ patch (`../sources/lukevocoder`: `Voco
   32-frame block from the smoothed Q, not per sample as the export does (its exp and cos per band per sample). The
   same signals through the author's export (compiled on the computer, outside the repo) and through the FM-1's
   code are compared in the host tests, against stored reference output.
-- **Screen:** the stream from the host (state, dropouts), the voice's meter, the 16 bands' envelopes as bars (held
+- **Screen:** the stream from the host (state, dropouts), the voice's meter (PROGRAM, VOICE before 1.6), the 16 bands' envelopes as bars (held
   and in the accent colour while frozen), `res` / `gain` / `noise` (0..1; turning one shows gen's value: "RES 0.25 ·
   Q 23.8", "GAIN 0.08 · X4.9"), FREEZE, the voices sounding, the octave, **CPU** (the whole audio ISR) and **VOC**
   (the vocoder's filter bank alone, timed with TIMER4 around it), both a share of a half buffer averaged over
@@ -222,8 +222,8 @@ allpass diffusers, with shorter lines (~23..35 ms) for a tight room; MIX 0..1, S
 | LFO | RATE | SHAPE | VIBRATO | VCA |
 | ARP | MODE | RATE | OCTAVES | GATE |
 | REVERB | MIX | SIZE | DAMP | — |
-| MIX | SYNTH (dry) | VOCODER | VOICE (dry modulator) | — |
-| GLOBAL | INPUT: INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | USB: COMPUTER / MIC | SCREEN OUT: OFF / ON (1.4) |
+| MIX | CARRIER (the dry synth) | VOCODER | PROGRAM (the dry modulator) | — |
+| GLOBAL | CARRIER INPUT (INPUT before 1.6): INTERNAL / EXTERNAL | OUTPUT: INTERNAL / USB / BOTH | USB: COMPUTER / MIC | SCREEN OUT: OFF / ON (1.4) |
 
 SELECT turns through them; HOME goes back to VOCODER; ENV, LFO, FX (REVERB) jump to theirs, GLO to MIX and on a
 second press to GLOBAL, ARP held to ARP.
@@ -329,21 +329,32 @@ interval with transposition by resampling (similar to a harmonizer effect) ... a
 delay with two taps and a crossfading window function", after their gen~ Harmonizer). Built in two stages, both tried on the unit as they came.
 
 - **RING / RINGSINE**: the synth (RINGSINE: each voice one sine at oscillator 1's pitch, through its filter,
-  envelope and VCA) times the voice, sample by sample, mono, trimmed to MOOG's level. RING follows INPUT (EXTERNAL:
+  envelope and VCA) times the voice, sample by sample, mono, trimmed to MOOG's level. RING follows CARRIER INPUT (EXTERNAL:
   USB channel 2 times the voice); RINGSINE and COMB always use the synth.
 - **COMB**: a voice per note is a feedback comb on the voice (y = x + g y[n − D], D the note's period with its
-  vibrato, linear interpolation; 2048-sample lines, down to ~22 Hz), RES the feedback (0 .. 0.999 at 1.00, shown as
-  FEEDBACK; the author: "RES should only go up to 0.999 ... otherwise it'll blow up"), normalised by √(1 − g²) (its
+  vibrato, linear interpolation; 2048-sample lines, down to ~22 Hz), RES the feedback, 0.999 x RES's fourth root (1.6;
+  the author: "logarithmic scaling so that it resonates faster. so if the knob reads 0.5, it should probably be 0.84";
+  0.25 -> 0.71, 0.5 -> 0.84, 1.00 -> 0.999: "RES should only go up to 0.999 ... otherwise it'll blow up"; 1.3 had it
+  linear and the knob named FEEDBACK, 1.6 calls it RES again), normalised by √(1 − g²) (its
   power gain on a broadband voice undone: the level kept at any feedback; the first build's 1 − g kept the peaks at 1
   and made high feedback ~40 dB quieter: "very very quiet" on the unit), then the voice's filter, envelope and VCA: no
-  note, nothing. Its level: a harmonic voice under a held C4 ~+11 dB over MOOG at RES 0.5, ~−11 dB at 1.0 (the narrow
-  peaks miss the voice's partials). NOISE goes into the combs,
+  note, nothing. Its level: levelled with the others (below, 1.6). NOISE goes into the combs,
   following the voice's level. Tested: A3 at feedback 0.95 rings at 220 Hz's harmonics 19 dB over the gaps.
 - **FREEZE** in these three holds the voice: its last 2048 samples (46 ms) looped, the seam crossfaded (256).
 - No bars on these (no bands); ATTACK, RELEASE, SHIFT, SPREAD do nothing here.
+- **The levels (1.6;** the author: "level all of them"): every algorithm's average over six notes (C3 F3 C4 G4 C5 G5)
+  matched to MOOG's, through the whole chain: the FM-1's synth at its power-on defaults as the carrier, sung vowels
+  ("ah", "ee": a 150 Hz pulse train through three formants, ~−16 dBFS), RES and GAIN 0.5, the reverb off
+  (tests/app_test.c `levels()`, within 1 dB). The trims inside each algorithm had matched gen's test signals (three saws,
+  three sines), not the synth and a voice, and left them up to 9 dB apart on the unit; one level a vocoder (sound.c
+  `SND_LEVEL`, in the vocoder's mix gain: no cost a sample) and the resynthesis trims (resyn.c) put that right. From note
+  to note they still differ, up to ~8 dB at the ends of the keys: each bank's bands catch the synth's harmonics
+  differently (MOOG itself is ~6 dB louder at C4 than at the notes around it), so the average is what is matched.
 - **GAIN on LPC, PSOLA, HARMONIZE** is the output's level, squared: x1 at 0.25, x4 (+12 dB) at the default 0.50, x16
-  at 1.00 (the author, 2026-12-15: they were "notably quieter than the other algorithms"; on the test voice they now
-  sit ~12 dB over MOOG at the same GAIN). HARMONIZE's FEEDBACK takes GAIN out, so it holds at any GAIN.
+  at 1.00 (the author, 2026-12-15: they were "notably quieter than the other algorithms"). 1.6 (the author, 2026-12-21:
+  "still ... too quiet"): their trims had matched MOOG on gen's test carrier, far quieter than the FM-1's synth; measured
+  through the whole chain with the synth at its defaults, the simulated voice and a C4 held, they sat 8.6, 5.7 and 7.9 dB
+  under MOOG, so the trims went up by that (x2.7, x1.9, x2.5): now level with MOOG at GAIN 0.5 (tests/app_test.c). HARMONIZE's FEEDBACK takes GAIN out, so it holds at any GAIN.
 - **The bars, with no bands or bins** (RING, RINGSINE, COMB, PSOLA, HARMONIZE; resyn.c `vc_pub_keys`): 88, A0 .. C8,
   a pixel wide, 2 apart (as FFT512's), each note's height its loudest voice's envelope x velocity / 127 x the LFO's
   VCA, labelled A0 and C8 (the author: "88 bars ... representing the MIDI range of the notes sounding on the
@@ -395,6 +406,58 @@ as in Solinaesque, Looching 2026, Percolator and Wavegrains. In Max, [fm1screen]
 - Tested (`tests/app_test.c` screen_out, `tests/usb_desc_test.c` at 4 and 2 channels, `tools/scrout_decode.py`): the
   stream's channels 1–2 against the codec frame for frame, the screen decoded exactly from a capture, the MIC rule,
   SAVE and an older record.
+
+## v1.6 (2026-12-22)
+
+1.5 and: carrier presets (below: 16 factory sounds, 32 user slots, the SAVE screen, Program Change), every algorithm
+levelled to MOOG's on the FM-1's own synth and a sung voice, COMB's RES back (its feedback the fourth root: rings
+early), GLOBAL's INPUT now CARRIER INPUT, VOCODER's voice meter PROGRAM, the load row CPU/VOC with the preset:
+`rev3rend/bluevocoder` v1.6 (`bluevocoder-1.6.fwsc`).
+
+## Carrier presets (1.6, specified 2026-12-21)
+
+The author: "add presets just for the carrier synth (the vocoder algorithms and settings are independent) ...
+something similar in scope to solinaesque". Their choices: a tap on SAVE opens the preset SAVE screen and SAVE held
+stores every setting; 16 factory sounds drafted here, to be tuned on the unit; the preset is the synth alone (no
+arpeggiator); its name on the synth pages. `firmware/app/presets.c`, after Solinaesque's data.c.
+
+- **A preset**: the 20 parameters of OSC 1, OSC 2, FILTER, ENV, LFO and LFO 2 (WAVE, SHAPE, MIX; WAVE, SHAPE,
+  COARSE, FINE; FILTER, KEY TRACK, ENV, LFO; ATTACK, DECAY, SUSTAIN, RELEASE; RATE, SHAPE, VIBRATO, VCA; SYNC) and a
+  name of up to 10 characters. Loading one changes nothing else: the vocoder (ALGORITHM and its pages), MIX, the
+  reverb, the arpeggiator, GLOBAL and MIDI stay.
+- **F1..F16** (factory, in the firmware): CLASSIC (the power-on sound: two saws 6 cents apart), STRINGS, CHOIR, ROBOT,
+  BRASS, PULSE PAD, OCTAVES, FIFTHS, DARK, BUZZ, SUB BASS, TREMOLO, WOBBLE, SWELL, THIN, PLUCK: bright and sustained
+  first, for vocoding; designed from the engine (the values and their units are in presets.c), to be tuned by ear.
+- **U01..U32** (user): the store's slot 1 (1156 bytes: a version, the parameter count, 32 x (a 12-byte name, 24 bytes
+  of parameters: room for 4 more)). An empty slot holds INIT (one saw, the filter off). Every value checked on load.
+- **PRESETS** browses F1..F16 then U01..U32, loading as it turns (no wrap; from a NEW sound it starts at F1 or U32);
+  ARP held + PRESETS is still the tempo. The footer says "F3 CHOIR".
+- **The synth pages** (OSC 1, OSC 2, FILTER, ENV, LFO, LFO 2) show the preset under the top bar ("F3  CHOIR", "*" once
+  a knob or a CC has changed it, "NEW  SOUND" for a sound from no preset); their four rows are 34 px (37 on the other
+  pages) to make room. The footer's hint: "PRESETS: SOUNDS · SAVE: STORE ONE".
+- **The load row** (every page, 1.6; the author: "CPU/VOC 19%/13% to save a little space and the PRESET name is in
+  the center of that row, with the output meter shortened a little"): "CPU/VOC 19%/13%" on the left (red over 80 %),
+  the preset ("F3 CHOIR *") centred between it and the output's meter (40 px, from 76), cut with "..." only when it
+  cannot fit (ten wide letters at 99 %/99 %). VOCODER's voice meter is PROGRAM (VOICE before), as MIX calls it.
+- **SAVE tapped**: the SAVE screen. PRESETS picks the slot (it opens on the slot the sound came from, else U01),
+  ALGORITHM what to store (the current sound, F1..F16, or INIT: clear the slot), KNOB 1 the name's cursor, KNOB 2 its
+  letter (space, A..Z, 0..9, - .), KNOB 3 a word (STRINGS, CHOIR, PAD, BRASS, ROBOT, BUZZ, BASS, LEAD, PLUCK, SWELL,
+  DRONE, VOICE, MY SOUND), KNOB 4 clears it. SAVE stores (at once, in the store: a power cycle keeps it); the current
+  sound then comes from that slot ("SAVED U03 CHOIR B"); a factory sound or INIT goes into the slot and the sound
+  playing stays ("U05 = DARK", "U05 CLEARED"). Any other button cancels, and does nothing else.
+- **SAVE held** (1 s): every setting, as SAVE did before (data.c, slot 0), and with them prm[P_PRESET], the preset the
+  sound came from (a code: factory f, user 64 + u, 255 none), and the sound as edited: power-on brings both back. A
+  settings record from before 1.6 (no P_PRESET): F1 if its sound is F1's, else NEW.
+- **HOME held** (0.7 s, after the power-on window): the preset reverted (as stored), the page left as it was.
+- **MIDI**: Program Change 0..47 in (on the MIDI channel) picks F1..F16, U01..U32 (not echoed); a preset picked with
+  PRESETS sends its Program Change (MIDI OUT on), after the notes, as the CCs.
+- **Screen reader**: a synth page says its preset after its name ("oscillator 2 page. user 3, choir b, edited. ...");
+  F3 / U07 are said "factory 3" / "user 7"; the SAVE screen is said whole when it opens (and on WHERE), then what
+  changes: the slot ("save to user 4, now holding init"), the source, the name, the cursor ("position 2, h").
+- **Not in it** (Solinaesque has them): a SysEx backup of the user slots.
+- Tested (tests/app_test.c presets()): the factory values in range, PRESETS, the "*", revert, the SAVE screen (store,
+  a word and a letter, cancel, a factory sound in, INIT), a power cycle, SAVE held, Program Change in and out, a
+  record from before 1.6, the screen reader.
 
 ## v1.3 (2026-12-15)
 
@@ -496,7 +559,7 @@ without any computer".
   adapter (a 5 V input that feeds the data port). With nothing on the line for 3 s: `NO MIC: POWERED ADAPTER?`.
 - **What works**: UAC1, full speed, 16-bit PCM, mono or stereo, 44.1 kHz (asked for with SET_CUR when the
   microphone offers it) or 48 kHz (the resampler steers around 48000 / 44100). Mono goes to both channels, so the
-  modulator (channel 1), PROGRAM and INPUT EXTERNAL all hear it. Plugged straight in or through **one hub**: many
+  modulator (channel 1), PROGRAM and CARRIER INPUT EXTERNAL all hear it. Plugged straight in or through **one hub**: many
   powered OTG adapters are a hub inside (the author's is: the first install said `A HUB: PLUG THE MIC IN DIRECTLY`,
   so 1.1 takes the first microphone on a hub's ports, and reads the ports twice a second while there is none, so the
   microphone can be replugged at the adapter). Not: a hub behind a hub, low-speed devices, 24-bit-only microphones

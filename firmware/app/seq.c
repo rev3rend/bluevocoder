@@ -53,15 +53,17 @@ static struct {
  * and seq_out sends them after the notes. One writer each: the main loop moves w, the ISR r */
 #define CCQ 32u
 static struct {
-    volatile uint32_t q[CCQ];    /* d1 | d2 << 8 (a control change on the MIDI channel) */
+    volatile uint32_t q[CCQ];    /* d1 | d2 << 8 (a control change on the MIDI channel); CCQ_PC | program: a Program
+                                  * Change (a carrier preset loaded, presets.c) */
     volatile uint32_t w, r;
 } ccq;
 
+#define CCQ_PC (1u << 16)
 static int ccq_push(uint32_t cc, uint32_t v)     /* main loop: 0 queued, -1 full (dropped: the next turn sends) */
 {
     if (ccq.w - ccq.r >= CCQ)
         return -1;
-    ccq.q[ccq.w % CCQ] = (cc & 0x7Fu) | (v & 0x7Fu) << 8;
+    ccq.q[ccq.w % CCQ] = (cc & (CCQ_PC | 0x7Fu)) | (v & 0x7Fu) << 8;
     RING_PUBLISH();
     ccq.w++;
     return 0;
@@ -330,7 +332,7 @@ static void seq_out(const uint32_t *want_in)
         uint32_t m = ccq.q[ccq.r % CCQ];
         RING_PUBLISH();
         if (prm[P_MIDIOUT])
-            midi_out(0xB0u | ch, m & 0x7Fu, (m >> 8) & 0x7Fu);
+            midi_out((m & CCQ_PC ? 0xC0u : 0xB0u) | ch, m & 0x7Fu, m & CCQ_PC ? 0u : (m >> 8) & 0x7Fu);
         ccq.r++;
         sent++;
     }

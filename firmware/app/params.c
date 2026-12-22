@@ -35,6 +35,8 @@ enum {
                                                   * periods) on VOCODER KNOB 1, 3 */
     P_SCROUT,                                    /* GLOBAL KNOB 4 (1.4): the screen on USB channels 3-4; only with USB
                                                   * COMPUTER (MIC turns it off: ui.c) */
+    P_PRESET,                                    /* (1.6) the carrier preset the sound came from, as a code (presets.c:
+                                                  * factory f, user 64 + u, 255 none); on no page, no CC; kept by SAVE */
     NPRM
 };
 enum { F_N01, F_ENUM, F_SEMI, F_CENT, F_HZ, F_MS, F_PCT, F_OCTN, F_BPM, F_SIGNED, F_FILT, F_MCH, F_SLEW, F_SHIFT, F_INT,
@@ -92,7 +94,7 @@ static const prm_t PRM[NPRM] = {
     [P_OCT] = {"OCTAVE", 0, 6, 3, F_OCTN, 0},
     [P_LSYN] = {"CARRIER", 0, 100, 0, F_PCT, 0}, [P_LVOC] = {"VOCODER", 0, 100, 100, F_PCT, 0},
     [P_LMOD] = {"PROGRAM", 0, 100, 0, F_PCT, 0},
-    [P_INPUT] = {"INPUT", 0, 1, 0, F_ENUM, IN_N},
+    [P_INPUT] = {"CARRIER INPUT", 0, 1, 0, F_ENUM, IN_N},   /* (INPUT before 1.6: the carrier's source) */
     [P_LSYNC] = {"SYNC", 0, 12, 0, F_ENUM, LSYNC_N},
     [P_MCHAN] = {"CHANNEL", 0, 16, 0, F_MCH, 0},
     [P_CLKSRC] = {"CLOCK", 0, 2, 2, F_ENUM, CLKSRC_N},
@@ -108,6 +110,7 @@ static const prm_t PRM[NPRM] = {
     [P_ZFB] = {"FEEDBACK", 0, 95, 0, F_N01, 0},
     [P_HGRID] = {"GRID", 0, 100, 0, F_PCT, 0},   [P_HGRAIN] = {"GRAIN", 0, 100, 33, F_GRAIN, 0},   /* 1 + 3 x: 1 .. 4 periods */
     [P_SCROUT] = {"SCREEN OUT", 0, 1, 0, F_ENUM, ONOFF_N},
+    [P_PRESET] = {"PRESET", 0, 255, 0, F_INT, 0},   /* (0: F1, the power-on sound's defaults above) */
 };
 
 /* MIDI CC for each parameter (0: none), in and out: 0..127 onto the parameter's range (prm_from_cc / prm_to_cc).
@@ -166,7 +169,7 @@ static const float VSLEW[101] = {
 
 static const char *prm_label(uint32_t id)        /* its name as shown and said: RES is SMOOTH on the FFTs */
 {
-    return id != P_RES ? PRM[id].name : algo_fft() ? "SMOOTH" : algo_now() == AL_COMB ? "FEEDBACK" : PRM[id].name;
+    return id != P_RES ? PRM[id].name : algo_fft() ? "SMOOTH" : PRM[id].name;   /* (COMB: RES, the feedback; FEEDBACK before 1.6) */
 }
 
 static uint32_t prm_from_cc(uint32_t id, uint32_t v)   /* 0..127 -> the parameter's range (rounded) */

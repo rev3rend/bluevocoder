@@ -42,11 +42,14 @@
 #define RS_YIN_STEPS 8u
 #define RS_PMAX 32u              /* ORDER's maximum */
 #define RS_PRE 0.9f              /* pre-emphasis (and its undoing) */
-#define RS_TRIM_LPC 0.026f       /* the levels against MOOG's, a C4 held on the author's voice (tests/vocoder_test.c): */
-#define RS_TRIM_HARM 0.0248f     /* both resynthesise the voice at its own level, MOOG's band products are far quieter */
+#define RS_TRIM_LPC 0.0661f      /* the levels: MOOG's through the whole chain, the FM-1's own synth at its defaults as the
+                                  * carrier, the simulated voice, a C4 held, GAIN 0.5 (tests/app_test.c). 1.3 matched a
+                                  * test carrier, far quieter than the synth, and sat 6 .. 9 dB under (the author: "too
+                                  * quiet"); 1.6 levels all fourteen on sung vowels (tests/app_test.c levels()) */
+#define RS_TRIM_HARM 0.0842f     /* (PSOLA) */
 #define RH_G 4u                  /* PSOLA: grains a note at once */
 #define HZ_LEN 16384u            /* HARMONIZE: the line (371 ms: WINDOW 200 + DELAY 150 ms) */
-#define RS_TRIM_HZ 0.025f        /* HARMONIZE's level against MOOG's (tests/vocoder_test.c) */
+#define RS_TRIM_HZ 0.0504f       /* HARMONIZE's level against MOOG's (RS_TRIM_LPC) */
 #define RH_DEF_P 441.0f          /* PSOLA: unvoiced, a 10 ms period */
 
 static float rs_in[RS_RING] __attribute__((section(".pool")));

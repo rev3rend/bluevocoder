@@ -34,6 +34,9 @@ static void data_load(void)                      /* app_init: the defaults, then
     }
     prm[P_USBM] = 0;                             /* USB: COMPUTER at every boot, whatever was stored (params.c) */
     prm_check();
+    if (got < 2 + (int32_t)P_PRESET)             /* (a record from before 1.6: F1 if the sound is F1's, else NEW) */
+        prm[P_PRESET] = 0, prm[P_PRESET] = (uint8_t)(preset_edited() ? PCODE_NEW : 0u);
+    prm[P_PRESET] = (uint8_t)preset_code(preset_cur());   /* (a code from nowhere: NEW) */
 }
 
 static int data_save(void)                       /* SAVE: 0 = stored and read back */

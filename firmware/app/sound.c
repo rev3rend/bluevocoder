@@ -7,6 +7,11 @@
  * MASTER level), USB (back to the host, at unity), or BOTH. */
 #define IABS(x) ((x) < 0 ? -(x) : (x))
 #define MAKEUP 2.0f              /* the vocoder's output x this, then the soft clip (gen's output: ~0.1 .. 0.4) */
+/* each algorithm's output level on top of its own trims (1.6; the author: "level all of them"): measured through the
+ * whole chain, the FM-1's synth at its power-on defaults as the carrier, sung vowels ("ah", "ee", ~-16 dBFS), a C4
+ * held, RES and GAIN 0.5 (tests/app_test.c levels(): all within 1.5 dB of MOOG); the trims inside matched test signals,
+ * not the synth and a voice. LPC, PSOLA and HARMONIZE are levelled by their own trims (resyn.c) */
+static const float SND_LEVEL[ALGO_MAX + 1u] = {1.000f, 1.123f, 0.822f, 0.871f, 0.610f, 0.881f, 0.596f, 0.544f, 0.795f, 0.427f, 1.188f, 1.000f, 1.000f, 1.000f};
 enum { PK_MOD, PK_CAR, PK_OUT, NPK };
 
 static struct {
@@ -89,7 +94,7 @@ static FM1_FPU __attribute__((noinline)) uint32_t snd_vocode(uint32_t n)
     if (algo_now() >= AL_RING && algo_now() != AL_LPC)   /* (no bands or bins: the notes, on 88 bars) */
         vc_pub_keys();
     {   /* the mix: the vocoder (its make-up in its level), the dry synth and the dry voice at unity at 100 % */
-        float gv = 0.01f * MAKEUP * (float)prm[P_LVOC], gs = 0.01f * (float)prm[P_LSYN], gm = 0.01f * (float)prm[P_LMOD];
+        float gv = 0.01f * MAKEUP * SND_LEVEL[algo_now()] * (float)prm[P_LVOC], gs = 0.01f * (float)prm[P_LSYN], gm = 0.01f * (float)prm[P_LMOD];
         for (i = 0; i < n; i++) {
             float d = gs * snd.car[i] + gm * mod[i];
             ol[i] = gv * ol[i] + d;

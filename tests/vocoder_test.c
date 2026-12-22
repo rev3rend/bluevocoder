@@ -685,8 +685,9 @@ static void lpc_harmony(void)
     notes_on(C4, 0);
     resyn_run(AL_HARMONIZE, 22050);
     check("  no note: nothing", rms(big_o + 11025, 8192) == 0.0);
-    /* levels against MOOG's on the author's voice (a C4 held, GAIN 0.5; ORDER 16; GRAIN 2 periods): +12 dB, the
-     * squared GAIN's x4 (the author: these three were "notably quieter" on the unit) */
+    /* levels against MOOG's here, on gen's test carrier (a C4 held, GAIN 0.5; ORDER 16; GRAIN 2 periods): ~+19 .. 22 dB, as
+     * the test carrier is far quieter than the FM-1's synth; matched to MOOG on the synth itself in tests/app_test.c
+     * (1.6; the author: "too quiet") */
     {
         uint32_t a;
         double m;
@@ -705,7 +706,7 @@ static void lpc_harmony(void)
             resyn_run(a, VSIG_N);
             r = 20 * log10(rms(big_o + 8192, VSIG_N - 8192) / m);
             snprintf(what, sizeof what, "%s: level against MOOG's %+.1f dB (a C4 held)", ALGO_N[a], r);
-            check(what, r > 9.0 && r < 15.0);
+            check(what, r > 15.0 && r < 26.0);
         }
     }
     /* their bars: the notes sounding, A0 .. C8 (resyn.c vc_pub_keys) */

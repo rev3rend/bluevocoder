@@ -8,6 +8,8 @@
  *                 semitones"; a button: "freeze on, the shape held"); a failure or USB MIDI only as a warning (KEEP)
  *   the stream    the USB audio from the host starting and stopping ("U S B audio streaming", "U S B audio idle")
  *   WHERE         the whole screen: the page, then the status (freeze, hold, arpeggiator, voices, octave, the load)
+ *   a preset      (1.6) on the synth pages after the page's name ("factory 3, choir, edited"); loaded: "factory 3 choir"
+ *   SAVE screen   (1.6) all of it when it opens, then what changes: the slot, the source, the name, the cursor
  * The words come from the screen's own texts through spk(), which spells out what the small screen abbreviates.
  * Modelled on Solinaesque's and Percolator's speak.c (the same author's FM-1 firmware). */
 
@@ -57,6 +59,15 @@ static void spk_tok(char *d, unsigned max, const char *t)   /* one token of scre
             sp_cat(d, max, SPK_TOK[i][1]);
             return;
         }
+    if ((t[0] == 'F' || t[0] == 'U') && n >= 2u && n <= 3u && t[1] >= '0' && t[1] <= '9' &&
+        (n == 2u || (t[2] >= '0' && t[2] <= '9'))) {   /* F3 U07: a carrier preset */
+        const char *num = t + 1;
+        while (num[0] == '0' && num[1])
+            num++;
+        sp_cat(d, max, t[0] == 'F' ? "factory " : "user ");
+        sp_cat(d, max, num);
+        return;
+    }
     if ((t[0] == '+' || t[0] == '-') && n > 1u && t[1] >= '0' && t[1] <= '9') {   /* "+7" "-4": plus, minus */
         sp_cat(d, max, t[0] == '+' ? "plus " : "minus ");
         t++;
@@ -103,6 +114,18 @@ static void spk_page(char *d, unsigned max)      /* "filter page. filter low pas
     uint32_t k, first = 1;
     spk(d, max, PAGE_NAME[ui.page]);
     sp_cat(d, max, " page.");
+    if (syn_page(ui.page)) {                     /* the carrier preset: "factory 3, choir, edited." */
+        char l[4];
+        uint32_t i = preset_cur();
+        preset_label(l, i);
+        sp_cat(d, max, " ");
+        spk(d, max, i < NPRESETS ? l : "NEW SOUND");
+        if (i < NPRESETS) {
+            sp_cat(d, max, ",");
+            spk(d, max, preset_at(i)->name);
+        }
+        sp_cat(d, max, preset_edited() ? ", edited." : ".");
+    }
     for (k = 0; k < 4u; k++) {
         uint32_t id = page_knob(ui.page, k);
         if (id == NONE)
@@ -146,10 +169,115 @@ static void spk_status(char *d, unsigned max)    /* "freeze on, hold off, ..., C
     sp_cat(d, max, " percent");
 }
 
+/* the SAVE screen (1.6) */
+static void spk_save_name(char *d, unsigned max)  /* "name strings" or "name empty" */
+{
+    char n[NAME_EDIT + 1u];
+    uint32_t k = NAME_EDIT;
+    memcpy(n, ui.nm, NAME_EDIT + 1u);
+    while (k && n[k - 1u] == ' ')
+        n[--k] = 0;
+    sp_cat(d, max, "name ");
+    if (k)
+        spk(d, max, n);
+    else
+        sp_cat(d, max, "empty");
+}
+
+static void spk_save_src(char *d, unsigned max)   /* "from the current sound" */
+{
+    char b[32];
+    b[0] = 0;
+    save_source_text(b);
+    sp_cat(d, max, "from ");
+    spk(d, max, ui.save_src > NFACT ? "INIT, CLEARING THE SLOT" : b);
+}
+
+static void spk_save_slot(char *d, unsigned max)  /* "save to user 5, now holding init" */
+{
+    char l[4];
+    preset_label(l, NFACT + ui.save_slot);
+    sp_cat(d, max, "save to ");
+    spk(d, max, l);
+    sp_cat(d, max, ", now holding");
+    spk(d, max, user[ui.save_slot].name);
+}
+
+static void spk_save_cursor(char *d, unsigned max)   /* "position 3, letter c" / "position 4, space" */
+{
+    char b[4], c[2] = {ui.nm[ui.nm_cur], 0};
+    unum(b, ui.nm_cur + 1u);
+    sp_cat(d, max, "position ");
+    sp_cat(d, max, b);
+    sp_cat(d, max, c[0] == ' ' ? ", space" : ", ");
+    if (c[0] != ' ') {
+        if (c[0] >= 'A' && c[0] <= 'Z')
+            c[0] = (char)(c[0] - 'A' + 'a');
+        sp_cat(d, max, c[0] == '-' ? "dash" : c[0] == '.' ? "dot" : c);
+    }
+}
+
+static void spk_save(char *d, unsigned max)       /* the whole SAVE screen */
+{
+    spk_save_slot(d, max);
+    sp_cat(d, max, ". ");
+    spk_save_src(d, max);
+    sp_cat(d, max, ". ");
+    spk_save_name(d, max);
+    sp_cat(d, max, ". knob 1 moves the cursor, knob 2 changes the letter, knob 3 picks a word, knob 4 clears the "
+                   "name, presets picks the slot, algorithm picks what to store. save stores, any other button "
+                   "cancels.");
+}
+
 static struct {
     uint8_t page, on, state;
     char msg[40];                /* the footer's message last said ("" none) */
+    uint8_t saving, slot, src, cur;   /* the SAVE screen as last said */
+    char nm[NAME_EDIT + 1u];
 } sk = {.page = 0xFF};
+
+static int speak_save(void)                      /* the SAVE screen: 1 while it is up (nothing else said) */
+{
+    char d[SR_MAX * 3u];
+    if (!ui.saving) {
+        if (sk.saving) {                         /* closed: its result is the footer's message; the page again */
+            sk.saving = 0;
+            sk.page = ui.page;
+        }
+        return 0;
+    }
+    d[0] = 0;
+    if (!sk.saving)
+        spk_save(d, sizeof d);
+    else if (ui.save_slot != sk.slot)
+        spk_save_slot(d, sizeof d);
+    else if (ui.save_src != sk.src) {
+        spk_save_src(d, sizeof d);
+        sp_cat(d, sizeof d, ". ");
+        spk_save_name(d, sizeof d);
+    } else if (!str_eq(ui.nm, sk.nm) && ui.nm_cur == sk.cur && memcmp(ui.nm, sk.nm, NAME_EDIT) &&
+               ui.nm[ui.nm_cur] != sk.nm[ui.nm_cur]) {
+        int whole = 0;                           /* one letter changed: it; a word or a clear: the name */
+        uint32_t i;
+        for (i = 0; i < NAME_EDIT; i++)
+            whole |= i != ui.nm_cur && ui.nm[i] != sk.nm[i];
+        if (whole)
+            spk_save_name(d, sizeof d);
+        else
+            spk_save_cursor(d, sizeof d);
+    } else if (!str_eq(ui.nm, sk.nm))
+        spk_save_name(d, sizeof d);
+    else if (ui.nm_cur != sk.cur)
+        spk_save_cursor(d, sizeof d);
+    if (d[0])
+        sr_later(d, SR_NOW, sk.saving ? 120u : 200u, fm1_ms);
+    sk.saving = 1;
+    sk.slot = ui.save_slot;
+    sk.src = ui.save_src;
+    sk.cur = ui.nm_cur;
+    memcpy(sk.nm, ui.nm, sizeof sk.nm);
+    return 1;
+}
 
 static void speak_frame(void)
 {
@@ -160,6 +288,14 @@ static void speak_frame(void)
         sk.on = 0;
         return;
     }
+    if (ui.saving && sr_where()) {               /* WHERE on the SAVE screen: all of it */
+        d[0] = 0;
+        spk_save(d, sizeof d);
+        sr_say_long(d, SR_NOW);
+        return;
+    }
+    if (speak_save())
+        return;
     if (sr_where() || !sk.on) {                  /* the whole screen: the first HELLO, or the reader asked */
         sk.on = 1;
         d[0] = 0;
