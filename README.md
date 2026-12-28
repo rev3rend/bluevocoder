@@ -1,5 +1,7 @@
 # Blue Vocoder
 
+![Overview Page](./docs/images/overview.png)
+
 A vocoder for the M-VAVE FM-1: your voice streams in from a computer over USB audio, or from a USB microphone plugged
 straight into the FM-1, and the FM-1's own two-oscillator synthesizer sings it, through eight vocoders (R. Luke
 DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS instruments and the Bark scale, and two
