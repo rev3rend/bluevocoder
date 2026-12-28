@@ -141,6 +141,31 @@ tools/        build, package, install, the font generators, the vocoder's refere
 .claude/      Claude Code skills: fm1-platform (rules, budgets, tests, safety), graphify (code graph)
 ```
 
+## Screens
+
+Simulated screenshots, drawn by the host tests from the firmware's own drawing code (`tests/run_tests.sh`, at 2x the display's 240 x 240).
+
+![VOCODER: the bands while vocoding, FREEZE: the bands held, The FFT512 algorithm, BARK, OSC 1, GLOBAL: USB and SCREEN OUT](docs/images/overview.png)
+
+<p>
+<img src="docs/images/vocoder2.png" width="240" alt="VOCODER 2" title="VOCODER 2">
+<img src="docs/images/harmonize.png" width="240" alt="HARMONIZE" title="HARMONIZE">
+<img src="docs/images/korg.png" width="240" alt="KORG" title="KORG">
+<img src="docs/images/roland.png" width="240" alt="ROLAND" title="ROLAND">
+<img src="docs/images/lpc.png" width="240" alt="LPC" title="LPC">
+<img src="docs/images/osc2.png" width="240" alt="OSC 2" title="OSC 2">
+<img src="docs/images/filter.png" width="240" alt="FILTER" title="FILTER">
+<img src="docs/images/env.png" width="240" alt="ENV" title="ENV">
+<img src="docs/images/lfo.png" width="240" alt="LFO" title="LFO">
+<img src="docs/images/lfo2.png" width="240" alt="LFO 2" title="LFO 2">
+<img src="docs/images/arp.png" width="240" alt="ARP" title="ARP">
+<img src="docs/images/reverb.png" width="240" alt="REVERB" title="REVERB">
+<img src="docs/images/mix.png" width="240" alt="MIX" title="MIX">
+<img src="docs/images/midi.png" width="240" alt="MIDI" title="MIDI">
+<img src="docs/images/mic.png" width="240" alt="A USB microphone as the voice" title="A USB microphone as the voice">
+<img src="docs/images/preset_save.png" width="240" alt="Saving a carrier preset" title="Saving a carrier preset">
+</p>
+
 ## Build, test, try
 
 ```sh
