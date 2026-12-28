@@ -60,16 +60,35 @@ A pixel is 1 when its colour is brighter than the background by more than a fift
 and panels stay 0; text, values, bars and meters are 1). A decoder tells the two kinds apart by word 4 and draws each
 with its own colours: a recording can hold both (a firmware changed while recording).
 
+## The 2-bit block (version 3)
+
+A firmware drawn in a few colours (Looching 2026: the NeXT's four greys) sends two bits a pixel: half the 4-bit
+words, so **3675 samples** a block (44 100 / 12), 12 frames a second. Same sync, same halves, same checksum; word 4's
+version is 3.
+
+| Words | Content |
+| --- | --- |
+| 0–3 | sync, as above |
+| 4 | `3 << 8 \| half` |
+| 5, 6, 7 | frame number, first row, rows (120), as above |
+| 8–11 | the colours of 0, 1, 2 and 3, RGB565 |
+| 12–3611 | the pixels: 120 rows × 30 words; each word holds 8 pixels, the leftmost in the top two bits (`(w >> 14) & 3`, then `>> 12`, … `>> 0`) |
+| 3612, 3613 | Fletcher-32 sum1, sum2 over words 4–3611 |
+| 3614–3674 | 0 |
+
+Each pixel is the nearest of the four colours. Looching sends black, dark grey (85), light grey (170) and white: its
+own colours arrive exactly, and only the blends of anti-aliased text are rounded to one of the four.
+
 ## Decoding
 
-1. Read each channel's words in a ring of at least 2 × 7350 samples (2 × 1838 for 1-bit).
+1. Read each channel's words in a ring of at least 2 × 7350 samples (2 × 1838 for 1-bit, 2 × 3675 for 2-bit).
 2. Look for the sync (words 0–3). A match can happen by chance in pixel data, so check words 4, 6 and 7 and the
    checksum before taking the block.
-3. Once a block checks out, the next one starts exactly 7350 samples later (1-bit: 1838): a decoder that has locked on can check
+3. Once a block checks out, the next one starts exactly 7350 samples later (1-bit: 1838; 2-bit: 3675): a decoder that has locked on can check
    there first.
 4. Draw the half: for row `r` (0..119) and word `k` (0..59), the four pixels `x = 4k .. 4k + 3` of screen row
    `first_row + r`, each `palette[index]`. 1-bit: word `k` (0..14), the 16 pixels `x = 16k .. 16k + 15`, each the
-   colour of its bit.
+   colour of its bit. 2-bit: word `k` (0..29), the 8 pixels `x = 8k .. 8k + 7`, each the colour of its two bits.
 5. A block that fails the checksum is dropped (the last good half stays on screen).
 
 ## The palette
@@ -93,6 +112,6 @@ fail the checksum and are dropped, and the stream is whole again from the next b
 4-bit (version 1): the firmware reads its copy of the screen as it sends, so a frame drawn while it is sent can mix
 old and new rows (something moving leans). The checksum covers what was sent, so such a frame still checks out.
 
-1-bit (version 2): the firmware sends a snapshot of its copy taken as each block starts, so every frame shows one
+1-bit and 2-bit (versions 2 and 3): the firmware sends a snapshot of its copy taken as each block starts, so every frame shows one
 instant. If the screen is being written at that moment, the last snapshot goes again (the same picture twice, never
 a torn one).
