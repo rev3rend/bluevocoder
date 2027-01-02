@@ -8,8 +8,8 @@ DuBois's 16-band design, banks after the classic Roland, Korg, PAIA and EMS inst
 spectral ones) and six more ways to play the voice (ring modulation, combs, LPC, two harmonizers), with a freeze, attack / release, a spectral shift, stereo spread, an arpeggiator, MIDI sync and
 screen-reader support.
 
-Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.6
-([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.6)). Built step by step, tested on the host and in
+Custom firmware for the **M-VAVE FM-1** pocket synthesizer, version 1.7
+([release](https://github.com/rev3rend/bluevocoder/releases/tag/v1.7)). Built step by step, tested on the host and in
 the browser emulator, and running on a real FM-1. The full description: [docs/SPEC.md](docs/SPEC.md).
 
 **Try it in your browser:** [the Blue Vocoder emulator](https://rev3rend.github.io/bluevocoder/webapp/emu/): press
@@ -18,7 +18,7 @@ the browser emulator, and running on a real FM-1. The full description: [docs/SP
 pages.
 
 **Install it on your FM-1:** [the web installer](https://rev3rend.github.io/bluevocoder/webapp/installer/) (Chrome or
-Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.6.fwsc` (needs `mido` and `python-rtmidi`). Read
+Edge, over USB), or `python3 tools/fm1_install.py bluevocoder-1.7.fwsc` (needs `mido` and `python-rtmidi`). Read
 [Safety](#safety) first. The way back to the official firmware is in both.
 
 ## What it does
@@ -179,6 +179,10 @@ sh web/emu/build.sh && python3 -m http.server -d build/emu 8000   # the emulator
 
 Details: [BUILDING.md](BUILDING.md). With Claude Code, the `fm1-platform` skill holds the rules for every change.
 
+## Saving, and other firmwares on the same FM-1
+
+The FM-1 keeps saved data in a store of 36 flash slots that stays when another firmware is installed. This firmware keeps its settings in slot 0 and the 32 user presets in slot 1. Each of its records carries this firmware's own tag, so it never reads another firmware's data as its own (it starts from its defaults instead). But saving here **overwrites** whatever another firmware kept in the same slots: Solinaesque, Attractors, Blue Vocoder, Wavegrains and Percolator all use slot 0, and most of them slot 1. Other firmwares may use these slots too. Keep the presets of one firmware before saving in another.
+
 ## Safety
 
 The FM-1 has **one firmware bank and no recovery button**. A firmware that does not start needs extra hardware to
@@ -188,7 +192,7 @@ recover. So the working order is always **host tests → browser emulator → ca
   failed boots; OCT− and OCT+ held 5 s does the same on purpose; the update entry accepts a new package over USB
   while the firmware runs (HOME held at power-on presents the plain MIDI device, if a computer will not take the
   audio one). Do not remove or bypass them, and do not change `firmware/loader/`, the boot guard, the package
-  identity (`FM-1_900`) or the update path.
+  identity (`FM-1_6465`) or the update path.
 - Have the recovery hardware at hand for an install of a changed firmware:
   [FM-1-transporter](https://github.com/kurogedelic/FM-1-transporter) (a Seeed XIAO RP2040 on the FM-1's USB lines,
   which reads and writes the flash from the boot mode). Back up the flash first.

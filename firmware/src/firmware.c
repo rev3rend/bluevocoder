@@ -30,7 +30,8 @@
 #define FELUCCA_SCROUT_BITS 1    /* 1 bit a pixel, 24 frames a second, tear-free (scrout.c): the bars move */
 #define FELUCCA_SCROUT 1         /* the screen as audio on channels 3-4 (scrout.c, docs/SCREEN_STREAM.md) */
 #ifndef FELUCCA_ID
-#define FELUCCA_ID "FM-1_900"    /* package identity (build.py: the .fwsc marker string); the installers check it */
+#define FELUCCA_ID "FM-1_6465"   /* package identity (build.py: the .fwsc marker string); the installers check it;
+                                  * this firmware's own number (The Firmware Hub tells firmwares apart by it) */
 #endif
 #if FELUCCA_OTA && !FELUCCA_FLASH
 #error "FELUCCA_OTA needs FELUCCA_FLASH"

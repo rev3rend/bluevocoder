@@ -101,7 +101,9 @@ static void flash_boot(void)
 {
 #if FELUCCA_FLASH
     uint32_t f = irq_save();
-    flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;
+    uint32_t id = FL_FAR(fl_jedec_ram)();
+    flash_ok = id == 0x856014u || id == 0xB36014u;   /* the two 1 MiB parts: the first units', and UC25HQ80
+                                                  * in units since autumn 2026 (as Felucca f4cbb6a2, #320) */
     irq_restore(f);
     if (flash_ok)
         fl_plain_window_init();                 /* flash above 0x93000 reads as plaintext through XIP */

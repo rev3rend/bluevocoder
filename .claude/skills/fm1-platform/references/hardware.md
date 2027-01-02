@@ -110,7 +110,7 @@ transport stopped). A NOR sector takes typically ~100 000 erase cycles: no savin
 
 ## Packages and identity
 
-`build.py` writes `build/firmware.fwsc`: app + the update loader + the three SDK files, identity `FM-1_900`; a
+`build.py` writes `build/firmware.fwsc`: app + the update loader + the three SDK files, identity `FM-1_6465`; a
 release (`./build.sh --release X.Y`) only changes the app's version string. The installers check the identity and
 find the FM-1 by its USB name; keep both. The update loader in the package is byte for byte Felucca's / M-Vave-OP1's
 (the one proven on real units): `firmware/loader/` is not to be changed.

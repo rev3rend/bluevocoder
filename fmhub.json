@@ -1,0 +1,11 @@
+{
+  "what": "A vocoder: a voice streams in from a computer over USB audio or from a USB microphone, and the FM-1's two-oscillator synth sings it through classic and spectral vocoder banks, ring modulation, combs, LPC and harmonizers, with freeze and an arpeggiator.",
+  "author": "R. Luke DuBois",
+  "kinds": [
+    "synth"
+  ],
+  "play": "https://rev3rend.github.io/bluevocoder/webapp/emu/",
+  "image": "docs/card.png",
+  "color": "#52BAEE",
+  "sounds": "none – all synthesised"
+}

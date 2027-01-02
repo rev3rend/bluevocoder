@@ -18,7 +18,7 @@ The installer names the firmware by docs/PROJECT.json's title (else APP_NAME), s
 emulator (when built) and SITE_SOURCE (an environment variable: the repository's URL, e.g. on GitHub Pages).
 
 The package must be one made by tools/build.py (the platform's own loader, no vendor files). Its identity
-(FM-1_9xx) is read from the package; the device must report it after the install. Try it locally:
+(FM-1_ and digits) is read from the package; the device must report it after the install. Try it locally:
   python3 web/make_site.py build/firmware.fwsc dev build/site && python3 -m http.server -d build/site 8000
   then http://localhost:8000/webapp/installer/ in Chrome or Edge (WebMIDI needs localhost or https).
 """
@@ -64,8 +64,8 @@ def main(pkg, version, out, name=None):
     raw = pkg.read_bytes()
     product = product_of(raw)
     name = name or app_name()
-    if not re.fullmatch(r"FM-1_9\d\d", product):
-        raise SystemExit(f"{pkg}: identity {product!r} is not one of this platform's packages (FM-1_9xx)")
+    if not re.fullmatch(r"FM-1_\d{3,8}", product) or product == "FM-1_015":
+        raise SystemExit(f"{pkg}: identity {product!r} is not a custom FM-1 package (FM-1_ and 3..8 digits, not V15)")
     if b"FELUCCA-LOADER-1" not in raw:              # the loader marker: never publish a package with vendor files
         raise SystemExit(f"{pkg}: not made by tools/build.py (no loader marker); the site ships only those "
                          "(a package patched from an official one carries vendor files)")

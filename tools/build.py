@@ -50,7 +50,7 @@ SDK_SHA256 = {
     "cfg/eq_cfg_hw.bin": "41167491bffed4651750719c973d2758adeb9021a5670d02d6a53c85ed80ea7d",
 }
 
-PRODUCT = "FM-1_900"                # package identity: the installers check it; keep it (see the fm1-platform skill)
+PRODUCT = "FM-1_6465"                # package identity: the installers check it; this firmware's own (firmware.c)
 VERSION = None                      # APP_VERSION for release builds (default: firmware/app/app.c)
 NAME = "firmware"                   # the output files' stem (build/firmware.bin, .fwsc)
 RELEASE_NAME = "bluevocoder"        # a release's files: build/bluevocoder-X.Y.fwsc, release-X.Y/bluevocoder-X.Y*
@@ -331,7 +331,7 @@ def main():
     ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
     a = ap.parse_args()
     name = f"{NAME}.fwsc"
-    if a.release:                   # the app's version; the package identity stays FM-1_900
+    if a.release:                   # the app's version; the package identity stays FM-1_6465
         if not re.fullmatch(r"\d\.\d(?:\.\d){0,2}(-[A-Za-z0-9]+)?", a.release):
             raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z, X.Y.Z.W or X.Y-suffix, one digit each")
         VERSION = "v" + a.release.lower()      # e.g. v1.0, v1.1-rc1
