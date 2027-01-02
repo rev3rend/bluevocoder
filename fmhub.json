@@ -7,5 +7,6 @@
   "play": "https://rev3rend.github.io/bluevocoder/webapp/emu/",
   "image": "docs/card.png",
   "color": "#52BAEE",
-  "sounds": "none – all synthesised"
+  "sounds": "none – all synthesised",
+  "verify": "hub-6ec5e999"
 }
